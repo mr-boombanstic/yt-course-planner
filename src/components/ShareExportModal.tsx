@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
-import { Check, Copy, Download, Link2, X } from 'lucide-react';
-import { buildBackup, encodeCourseShareLink, triggerJsonDownload } from '../lib/sharing';
+import { Check, Copy, Download, Link2, Loader2, Share2, X } from 'lucide-react';
+import { Capacitor } from '@capacitor/core';
+import { buildBackup, encodeCourseShareLink, exportBackupJson } from '../lib/sharing';
 import { useApp } from '../state/AppContext';
 
 interface Props {
@@ -12,7 +13,18 @@ interface Props {
 export const ShareExportModal: React.FC<Props> = ({ open, courseId, onClose }) => {
   const { courses, modules, videos, notes, sessions, toast } = useApp();
   const [includeProgress, setIncludeProgress] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
+  const [copiedJson, setCopiedJson] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [lastSavedLocation, setLastSavedLocation] = useState<string | null>(null);
+
+  const isNativeMobile = useMemo(() => {
+    try {
+      return Capacitor.isNativePlatform();
+    } catch {
+      return false;
+    }
+  }, []);
 
   const course = useMemo(() => courses.find((c) => c.id === courseId), [courses, courseId]);
 
@@ -43,21 +55,53 @@ export const ShareExportModal: React.FC<Props> = ({ open, courseId, onClose }) =
 
   const isUrlLarge = shareUrl.length > 7500;
 
-  const handleDownload = () => {
+  const handleDownload = async () => {
     const slug = course
       ? course.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
       : 'full-backup';
-    triggerJsonDownload(backup, `studytube-${slug}.json`);
-    toast('Downloaded JSON file', 'success');
+    const filename = `studytube-${slug}.json`;
+    setExporting(true);
+    try {
+      const result = await exportBackupJson(backup, filename);
+      setLastSavedLocation(result.location);
+      if (result.method === 'native-share') {
+        toast(
+          result.shared
+            ? `Saved to ${result.location}`
+            : `Saved to ${result.location} (share sheet closed)`,
+          'success'
+        );
+      } else {
+        toast(`Downloaded ${result.location}`, 'success');
+      }
+    } catch (err) {
+      toast(
+        err instanceof Error ? err.message : 'Failed to export backup file.',
+        'error'
+      );
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const handleCopyJson = async () => {
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(backup, null, 2));
+      setCopiedJson(true);
+      toast('Backup JSON copied to clipboard!', 'success');
+      setTimeout(() => setCopiedJson(false), 2000);
+    } catch {
+      toast('Could not copy JSON automatically on this device.', 'error');
+    }
   };
 
   const handleCopyLink = async () => {
     if (!shareUrl) return;
     try {
       await navigator.clipboard.writeText(shareUrl);
-      setCopied(true);
+      setCopiedLink(true);
       toast('Shareable course link copied!', 'success');
-      setTimeout(() => setCopied(false), 2000);
+      setTimeout(() => setCopiedLink(false), 2000);
     } catch {
       toast('Could not copy automatically — select the link manually.', 'error');
     }
@@ -91,16 +135,52 @@ export const ShareExportModal: React.FC<Props> = ({ open, courseId, onClose }) =
 
           <div className="surface surface-tight stack-sm">
             <div className="flex-row">
-              <Download size={16} style={{ color: 'var(--accent)' }} />
+              {isNativeMobile ? (
+                <Share2 size={16} style={{ color: 'var(--accent)' }} />
+              ) : (
+                <Download size={16} style={{ color: 'var(--accent)' }} />
+              )}
               <strong>JSON File Export</strong>
             </div>
             <p className="field-hint">
               Contains {backup.courses.length} course(s), {backup.modules.length} module(s), {backup.videos.length} video(s)
-              {includeProgress ? `, ${backup.notes.length} note(s)` : ''}.
+              {includeProgress ? `, ${backup.notes.length} note(s)` : ''}.{' '}
+              {isNativeMobile
+                ? 'Saves to Documents/StudyTube/ (or Cache) and opens the Android share sheet.'
+                : 'Saves directly to your browser Downloads folder.'}
             </p>
-            <div>
-              <button className="btn btn-primary btn-sm" onClick={handleDownload}>
-                <Download size={14} /> Download .json
+            {lastSavedLocation && (
+              <p className="field-hint mono" style={{ color: 'var(--teal)' }}>
+                Last saved: {lastSavedLocation}
+              </p>
+            )}
+            <div className="flex-row flex-wrap">
+              <button
+                id="export-json-btn"
+                className="btn btn-primary btn-sm"
+                onClick={handleDownload}
+                disabled={exporting}
+              >
+                {exporting ? (
+                  <Loader2 size={14} className="spin" />
+                ) : isNativeMobile ? (
+                  <Share2 size={14} />
+                ) : (
+                  <Download size={14} />
+                )}
+                {exporting
+                  ? 'Exporting...'
+                  : isNativeMobile
+                    ? 'Save & Share .json'
+                    : 'Download .json'}
+              </button>
+              <button
+                id="copy-json-btn"
+                className="btn btn-secondary btn-sm"
+                onClick={handleCopyJson}
+              >
+                {copiedJson ? <Check size={14} /> : <Copy size={14} />}
+                {copiedJson ? 'Copied!' : 'Copy JSON'}
               </button>
             </div>
           </div>
@@ -122,8 +202,8 @@ export const ShareExportModal: React.FC<Props> = ({ open, courseId, onClose }) =
               )}
               <div>
                 <button className="btn btn-secondary btn-sm" onClick={handleCopyLink}>
-                  {copied ? <Check size={14} /> : <Copy size={14} />}
-                  {copied ? 'Copied!' : 'Copy share link'}
+                  {copiedLink ? <Check size={14} /> : <Copy size={14} />}
+                  {copiedLink ? 'Copied!' : 'Copy share link'}
                 </button>
               </div>
             </div>

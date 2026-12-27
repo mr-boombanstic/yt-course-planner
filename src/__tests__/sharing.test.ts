@@ -1,8 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   buildBackup,
   decodeCourseShareHash,
   encodeCourseShareLink,
+  exportBackupJson,
   remapBackupIds,
   validateBackup,
 } from '../lib/sharing';
@@ -115,5 +116,41 @@ describe('Sharing, Backup & Streaks', () => {
     expect(summary.currentStreak).toBe(2);
     expect(summary.totalTimeSavedMinutes).toBe(25);
     expect(summary.milestones.some((m) => m.id === 'goal-today' && m.achieved)).toBe(true);
+  });
+
+  it('exports backup via browser download and delays URL revocation', async () => {
+    vi.useFakeTimers();
+    const prevCreate = (URL as unknown as { createObjectURL?: unknown }).createObjectURL;
+    const prevRevoke = (URL as unknown as { revokeObjectURL?: unknown }).revokeObjectURL;
+    const createMock = vi.fn().mockReturnValue('blob:mock-url');
+    const revokeMock = vi.fn();
+    Object.defineProperty(URL, 'createObjectURL', { value: createMock, configurable: true, writable: true });
+    Object.defineProperty(URL, 'revokeObjectURL', { value: revokeMock, configurable: true, writable: true });
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+
+    try {
+      const backup = buildBackup({
+        courses: [course],
+        modules: [mod],
+        videos: [video],
+        notes: [note],
+        sessions: [],
+        includesProgress: true,
+      });
+
+      const result = await exportBackupJson(backup, 'studytube test.json');
+      expect(result).toEqual({ method: 'browser-download', location: 'studytube-test.json' });
+      expect(createMock).toHaveBeenCalledTimes(1);
+      expect(clickSpy).toHaveBeenCalledTimes(1);
+      expect(revokeMock).not.toHaveBeenCalled();
+
+      vi.advanceTimersByTime(1500);
+      expect(revokeMock).toHaveBeenCalledWith('blob:mock-url');
+    } finally {
+      Object.defineProperty(URL, 'createObjectURL', { value: prevCreate, configurable: true, writable: true });
+      Object.defineProperty(URL, 'revokeObjectURL', { value: prevRevoke, configurable: true, writable: true });
+      clickSpy.mockRestore();
+      vi.useRealTimers();
+    }
   });
 });

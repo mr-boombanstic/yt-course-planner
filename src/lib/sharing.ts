@@ -1,3 +1,6 @@
+import { Capacitor } from '@capacitor/core';
+import { Directory, Encoding, Filesystem } from '@capacitor/filesystem';
+import { Share } from '@capacitor/share';
 import { Course, ModuleItem, StudyNote, StudySessionLog, StudyTubeBackup, VideoItem } from '../types/models';
 import { uid } from './format';
 
@@ -57,6 +60,13 @@ export function buildBackup(params: {
   return includesProgress ? raw : stripProgressFromBackup(raw);
 }
 
+export interface ExportBackupResult {
+  method: 'native-share' | 'browser-download';
+  location: string;
+  uri?: string;
+  shared?: boolean;
+}
+
 export function triggerJsonDownload(backup: StudyTubeBackup, filename: string): void {
   const json = JSON.stringify(backup, null, 2);
   const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
@@ -67,7 +77,80 @@ export function triggerJsonDownload(backup: StudyTubeBackup, filename: string): 
   document.body.appendChild(a);
   a.click();
   a.remove();
-  URL.revokeObjectURL(url);
+  // Delay revocation so slower mobile browsers finish reading the blob before cleanup.
+  window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+
+/**
+ * Exports a StudyTube JSON backup properly on every platform:
+ * - Native Android (Capacitor): writes UTF-8 file to Documents/StudyTube/<filename>
+ *   (falling back to Cache if scoped storage rejects Documents) and opens the native Share sheet.
+ * - Web / PWA / Desktop: triggers standard browser download with delayed blob URL revocation.
+ */
+export async function exportBackupJson(
+  backup: StudyTubeBackup,
+  filename: string
+): Promise<ExportBackupResult> {
+  const safeName = filename.replace(/[^a-zA-Z0-9._-]+/g, '-');
+  let isNative = false;
+  try {
+    isNative = Capacitor.isNativePlatform();
+  } catch {
+    isNative = false;
+  }
+
+  if (!isNative) {
+    triggerJsonDownload(backup, safeName);
+    return { method: 'browser-download', location: safeName };
+  }
+
+  const json = JSON.stringify(backup, null, 2);
+  let targetPath = `StudyTube/${safeName}`;
+  let displayLocation = `Documents/StudyTube/${safeName}`;
+  let fileUri = '';
+
+  try {
+    const written = await Filesystem.writeFile({
+      path: targetPath,
+      data: json,
+      directory: Directory.Documents,
+      encoding: Encoding.UTF8,
+      recursive: true,
+    });
+    fileUri = written.uri;
+  } catch {
+    targetPath = safeName;
+    displayLocation = `App Cache/${safeName}`;
+    const fallbackWritten = await Filesystem.writeFile({
+      path: targetPath,
+      data: json,
+      directory: Directory.Cache,
+      encoding: Encoding.UTF8,
+      recursive: true,
+    });
+    fileUri = fallbackWritten.uri;
+  }
+
+  let shared = false;
+  try {
+    await Share.share({
+      title: safeName,
+      text: 'StudyTube course backup JSON',
+      url: fileUri,
+      dialogTitle: 'Save or share StudyTube backup',
+    });
+    shared = true;
+  } catch {
+    // User dismissed share sheet — file is still saved on device.
+    shared = false;
+  }
+
+  return {
+    method: 'native-share',
+    location: displayLocation,
+    uri: fileUri,
+    shared,
+  };
 }
 
 export function validateBackup(raw: unknown): StudyTubeBackup {
