@@ -64,7 +64,7 @@ export const NotesView: React.FC<Props> = ({ initialKind = 'all' }) => {
           ))}
         </div>
 
-        <div className="flex-row" style={{ minWidth: 240, flex: '0 1 320px' }}>
+        <div className="flex-row" style={{ width: '100%', maxWidth: 340, flex: '1 1 200px' }}>
           <Search size={15} style={{ color: 'var(--text-muted)' }} />
           <input
             className="input"

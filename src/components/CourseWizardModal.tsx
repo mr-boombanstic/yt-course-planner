@@ -294,7 +294,7 @@ export const CourseWizardModal: React.FC = () => {
                   placeholder="Why are you taking this course? What project or outcome are you aiming for?"
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
-                  style={{ minHeight: 72 }}
+                  style={{ minHeight: 88 }}
                 />
               </div>
 
@@ -431,11 +431,12 @@ export const CourseWizardModal: React.FC = () => {
                 />
               </div>
 
-              <div className="flex-row">
+              <div className="flex-row flex-wrap">
                 <button
                   id="wiz-parse-videos-btn"
                   type="button"
                   className="btn btn-primary"
+                  style={{ flex: '1 1 180px' }}
                   onClick={handleParseVideos}
                   disabled={loadingMeta || !pasteInput.trim()}
                 >
@@ -445,9 +446,10 @@ export const CourseWizardModal: React.FC = () => {
                 <button
                   type="button"
                   className="btn btn-ghost"
+                  style={{ flex: '1 1 160px' }}
                   onClick={() => setStep(3)}
                 >
-                  Skip for now (add videos later)
+                  Skip for now (add later)
                 </button>
               </div>
             </div>

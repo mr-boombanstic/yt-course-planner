@@ -255,7 +255,7 @@ export const CourseDetailView: React.FC<Props> = ({ courseId }) => {
           <input
             autoFocus
             className="input"
-            style={{ flex: 1, minWidth: 220 }}
+            style={{ flex: '1 1 180px', minWidth: 0 }}
             placeholder="e.g., Module 2 — State & Architecture"
             value={newModTitle}
             onChange={(e) => setNewModTitle(e.target.value)}

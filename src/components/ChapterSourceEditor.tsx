@@ -62,7 +62,7 @@ export const ChapterSourceEditor: React.FC<Props> = ({
 
   return (
     <div className="stack-sm">
-      <div className="tab-bar" role="tablist" aria-label="Chapter detection mode">
+      <div className="tab-bar tab-bar-fit" role="tablist" aria-label="Chapter detection mode">
         <button
           type="button"
           role="tab"
@@ -70,7 +70,7 @@ export const ChapterSourceEditor: React.FC<Props> = ({
           className={`tab-btn ${mode === 'description' ? 'active' : ''}`}
           onClick={() => onModeChange('description')}
         >
-          <ListOrdered size={13} /> Description Chapters
+          <ListOrdered size={13} /> Description
         </button>
         <button
           type="button"
@@ -79,7 +79,7 @@ export const ChapterSourceEditor: React.FC<Props> = ({
           className={`tab-btn ${mode === 'transcript' ? 'active' : ''}`}
           onClick={() => onModeChange('transcript')}
         >
-          <FileText size={13} /> Transcript Analysis (No AI)
+          <FileText size={13} /> Transcript
         </button>
         <button
           type="button"
@@ -88,7 +88,7 @@ export const ChapterSourceEditor: React.FC<Props> = ({
           className={`tab-btn ${mode === 'auto' ? 'active' : ''}`}
           onClick={() => onModeChange('auto')}
         >
-          <Scissors size={13} /> Auto-Chunks
+          <Scissors size={13} /> Auto
         </button>
       </div>
 

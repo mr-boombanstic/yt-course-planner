@@ -162,7 +162,7 @@ export const SettingsView: React.FC = () => {
           <input
             type="password"
             className="input mono"
-            style={{ flex: 1, minWidth: 240 }}
+            style={{ flex: '1 1 200px', minWidth: 0 }}
             placeholder="AIza..."
             value={apiKeyDraft}
             onChange={(e) => setApiKeyDraft(e.target.value)}

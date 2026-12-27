@@ -285,20 +285,22 @@ export const AddVideoModal: React.FC<Props> = ({ open, courseId, moduleId, editi
 
             <div className="field">
               <span className="field-label">Attached resources (docs, GitHub, slides)</span>
-              <div className="flex-row">
+              <div className="flex-row flex-wrap">
                 <input
                   className="input"
+                  style={{ flex: '1 1 140px', minWidth: 0 }}
                   placeholder="Label (e.g., GitHub repo)"
                   value={resLabel}
                   onChange={(e) => setResLabel(e.target.value)}
                 />
                 <input
                   className="input"
+                  style={{ flex: '2 1 180px', minWidth: 0 }}
                   placeholder="https://..."
                   value={resUrl}
                   onChange={(e) => setResUrl(e.target.value)}
                 />
-                <button type="button" className="btn btn-secondary" onClick={handleAddResource}>
+                <button type="button" className="btn btn-secondary" onClick={handleAddResource} aria-label="Add resource">
                   <Plus size={15} />
                 </button>
               </div>

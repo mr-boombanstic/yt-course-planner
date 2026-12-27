@@ -59,7 +59,16 @@ export const Sidebar: React.FC = () => {
             StudyTube
           </span>
         </button>
-        <div className="flex-row">
+        <div className="mobile-topbar-actions">
+          <button
+            id="mobile-new-course-btn"
+            className="btn-icon bordered"
+            onClick={() => setCourseWizardOpen(true)}
+            aria-label="New course"
+            style={{ background: 'var(--accent)', color: 'var(--text-inverse)', borderColor: 'transparent' }}
+          >
+            <Plus size={17} />
+          </button>
           <button
             id="mobile-search-btn"
             className="btn-icon bordered"
