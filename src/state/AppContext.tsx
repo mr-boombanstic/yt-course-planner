@@ -7,6 +7,7 @@ import {
   syncCoursesToExtensionBridge,
 } from '../lib/extensionBridge';
 import { uid } from '../lib/format';
+import { computeVideoMoveUpdates } from '../lib/reorder';
 import { decodeCourseShareHash, remapBackupIds } from '../lib/sharing';
 import { isTauriRuntime } from '../lib/transcriptFetcher';
 import {
@@ -89,7 +90,7 @@ interface AppContextValue {
   updateVideo: (videoId: string, patch: Partial<VideoItem>) => Promise<void>;
   deleteVideo: (videoId: string) => Promise<void>;
   reorderVideos: (moduleId: string, orderedIds: string[]) => Promise<void>;
-  moveVideoToModule: (videoId: string, targetModuleId: string) => Promise<void>;
+  moveVideoToModule: (videoId: string, targetModuleId: string, targetVideoId?: string) => Promise<void>;
   saveVideoProgress: (
     videoId: string,
     positionSec: number,
@@ -426,13 +427,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     );
   }, []);
 
-  const moveVideoToModule = useCallback(async (videoId: string, targetModuleId: string) => {
-    const targetCount = videos.filter((v) => v.moduleId === targetModuleId).length;
-    await db.videos.update(videoId, { moduleId: targetModuleId, order: targetCount });
-    setVideos((prev) =>
-      prev.map((v) => (v.id === videoId ? { ...v, moduleId: targetModuleId, order: targetCount } : v))
-    );
-  }, [videos]);
+  const moveVideoToModule = useCallback(
+    async (videoId: string, targetModuleId: string, targetVideoId?: string) => {
+      const updates = computeVideoMoveUpdates(videos, videoId, targetModuleId, targetVideoId);
+      if (updates.length === 0) return;
+      const updateMap = new Map(updates.map((u) => [u.id, u]));
+      await db.transaction('rw', db.videos, async () => {
+        for (const u of updates) {
+          await db.videos.update(u.id, { moduleId: u.moduleId, order: u.order });
+        }
+      });
+      setVideos((prev) =>
+        [...prev]
+          .map((v) => {
+            const u = updateMap.get(v.id);
+            return u ? { ...v, moduleId: u.moduleId, order: u.order } : v;
+          })
+          .sort((a, b) => a.order - b.order)
+      );
+    },
+    [videos]
+  );
 
   const saveVideoProgress = useCallback(
     async (

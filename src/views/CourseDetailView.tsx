@@ -1,6 +1,8 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowDown,
   ArrowLeft,
+  ArrowUp,
   Calendar,
   Check,
   ChevronDown,
@@ -20,6 +22,7 @@ import { ShareExportModal } from '../components/ShareExportModal';
 import { getChapterSourceBadge } from '../lib/chapters';
 import { formatDuration, formatTimestamp } from '../lib/format';
 import { computeCourseStats } from '../lib/planner';
+import { computeAdjacentSwapUpdates } from '../lib/reorder';
 import { getYouTubeThumbnail } from '../lib/youtube';
 import { useApp } from '../state/AppContext';
 import { Priority, VideoItem } from '../types/models';
@@ -40,6 +43,7 @@ export const CourseDetailView: React.FC<Props> = ({ courseId }) => {
     updateModule,
     deleteModule,
     reorderVideos,
+    moveVideoToModule,
     deleteVideo,
     toggleChapterComplete,
     settings,
@@ -67,6 +71,74 @@ export const CourseDetailView: React.FC<Props> = ({ courseId }) => {
   const [metaPriority, setMetaPriority] = useState<Priority>(course?.priority ?? 'medium');
   const [expandedVideoIds, setExpandedVideoIds] = useState<Set<string>>(new Set());
   const [dragVideo, setDragVideo] = useState<{ id: string; moduleId: string } | null>(null);
+  const [dropTarget, setDropTarget] = useState<{ moduleId: string; videoId?: string } | null>(null);
+  const moveVideoRef = useRef(moveVideoToModule);
+  moveVideoRef.current = moveVideoToModule;
+  const activeTouchDragRef = useRef<{
+    videoId: string;
+    moduleId: string;
+    pointerId: number;
+    targetModuleId?: string;
+    targetVideoId?: string;
+  } | null>(null);
+
+  useEffect(() => {
+    const onPointerMove = (e: PointerEvent) => {
+      const drag = activeTouchDragRef.current;
+      if (!drag || e.pointerId !== drag.pointerId) return;
+      e.preventDefault();
+      const el = document.elementFromPoint(e.clientX, e.clientY) as HTMLElement | null;
+      const videoRow = el?.closest('[data-video-drop-id]') as HTMLElement | null;
+      if (videoRow) {
+        const modId = videoRow.dataset.moduleDropId || '';
+        const vidId = videoRow.dataset.videoDropId || '';
+        if (modId && vidId) {
+          drag.targetModuleId = modId;
+          drag.targetVideoId = vidId;
+          setDropTarget({ moduleId: modId, videoId: vidId });
+          return;
+        }
+      }
+      const modZone = el?.closest('[data-module-drop-id]') as HTMLElement | null;
+      if (modZone) {
+        const modId = modZone.dataset.moduleDropId || '';
+        if (modId) {
+          drag.targetModuleId = modId;
+          drag.targetVideoId = undefined;
+          setDropTarget({ moduleId: modId });
+          return;
+        }
+      }
+      drag.targetModuleId = undefined;
+      drag.targetVideoId = undefined;
+      setDropTarget(null);
+    };
+
+    const finishPointerDrag = (e: PointerEvent, commit: boolean) => {
+      const drag = activeTouchDragRef.current;
+      if (!drag || e.pointerId !== drag.pointerId) return;
+      activeTouchDragRef.current = null;
+      document.body.classList.remove('is-dragging-video');
+      setDragVideo(null);
+      setDropTarget(null);
+      if (commit && drag.targetModuleId) {
+        void moveVideoRef.current(drag.videoId, drag.targetModuleId, drag.targetVideoId);
+      }
+    };
+
+    const onPointerUp = (e: PointerEvent) => finishPointerDrag(e, true);
+    const onPointerCancel = (e: PointerEvent) => finishPointerDrag(e, false);
+
+    window.addEventListener('pointermove', onPointerMove, { passive: false });
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerCancel);
+    return () => {
+      document.body.classList.remove('is-dragging-video');
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerCancel);
+    };
+  }, []);
 
   if (!course) {
     return (
@@ -121,19 +193,36 @@ export const CourseDetailView: React.FC<Props> = ({ courseId }) => {
     setEditingMeta(false);
   };
 
-  const handleVideoDrop = async (targetModuleId: string, targetVideoId: string) => {
-    if (!dragVideo || dragVideo.moduleId !== targetModuleId || dragVideo.id === targetVideoId) return;
-    const modVideos = courseVideos
-      .filter((v) => v.moduleId === targetModuleId)
-      .sort((a, b) => a.order - b.order);
-    const ids = modVideos.map((v) => v.id);
-    const from = ids.indexOf(dragVideo.id);
-    const to = ids.indexOf(targetVideoId);
-    if (from === -1 || to === -1) return;
-    ids.splice(from, 1);
-    ids.splice(to, 0, dragVideo.id);
+  const clearDragState = () => {
     setDragVideo(null);
-    await reorderVideos(targetModuleId, ids);
+    setDropTarget(null);
+  };
+
+  const handleVideoDrop = async (targetModuleId: string, targetVideoId?: string, dataTransferVideoId?: string) => {
+    const draggedId = dragVideo?.id || dataTransferVideoId;
+    clearDragState();
+    if (!draggedId) return;
+    if (draggedId === targetVideoId) return;
+    await moveVideoToModule(draggedId, targetModuleId, targetVideoId);
+  };
+
+  const handleStepReorder = async (videoId: string, moduleId: string, direction: -1 | 1) => {
+    const updates = computeAdjacentSwapUpdates(courseVideos, videoId, direction);
+    if (updates.length === 0) return;
+    await reorderVideos(moduleId, updates.map((u) => u.id));
+  };
+
+  const startTouchHandleDrag = (e: React.PointerEvent, videoId: string, moduleId: string) => {
+    if (e.pointerType === 'mouse') return; // Mouse uses native HTML5 drag-and-drop
+    e.preventDefault();
+    e.stopPropagation();
+    activeTouchDragRef.current = {
+      videoId,
+      moduleId,
+      pointerId: e.pointerId,
+    };
+    document.body.classList.add('is-dragging-video');
+    setDragVideo({ id: videoId, moduleId });
   };
 
   return (
@@ -288,8 +377,26 @@ export const CourseDetailView: React.FC<Props> = ({ courseId }) => {
           const modVideos = courseVideos
             .filter((v) => v.moduleId === mod.id)
             .sort((a, b) => a.order - b.order);
+          const isModuleDropOver =
+            dropTarget?.moduleId === mod.id && !dropTarget.videoId && dragVideo?.moduleId !== mod.id;
           return (
-            <section key={mod.id} className="module-card">
+            <section
+              key={mod.id}
+              className={`module-card ${isModuleDropOver ? 'drag-over' : ''}`}
+              data-module-drop-id={mod.id}
+              onDragOver={(e) => {
+                if (!dragVideo) return;
+                e.preventDefault();
+                if (dropTarget?.moduleId !== mod.id || dropTarget?.videoId !== undefined) {
+                  setDropTarget({ moduleId: mod.id });
+                }
+              }}
+              onDrop={(e) => {
+                e.preventDefault();
+                const dtId = e.dataTransfer?.getData('text/plain') || undefined;
+                void handleVideoDrop(mod.id, undefined, dtId);
+              }}
+            >
               <div className="module-header">
                 <div className="stack-sm" style={{ gap: 2, minWidth: 0, flex: 1 }}>
                   {editingModId === mod.id ? (
@@ -375,32 +482,63 @@ export const CourseDetailView: React.FC<Props> = ({ courseId }) => {
               </div>
 
               {modVideos.length === 0 ? (
-                <div style={{ padding: '20px 18px', color: 'var(--text-muted)', fontSize: 13.5 }}>
-                  No videos in this module yet. Click “Add video” to paste a YouTube link.
+                <div className={`module-empty-drop ${isModuleDropOver ? 'drag-over' : ''}`}>
+                  No videos in this module yet. Drag a video here or click “Add video”.
                 </div>
               ) : (
-                modVideos.map((v) => {
+                modVideos.map((v, vIdx) => {
                   const pct = v.durationSec > 0 ? Math.min(100, Math.round((v.lastPositionSec / v.durationSec) * 100)) : 0;
                   const expanded = expandedVideoIds.has(v.id);
+                  const isRowDropOver =
+                    dropTarget?.moduleId === mod.id && dropTarget?.videoId === v.id && dragVideo?.id !== v.id;
                   return (
                     <React.Fragment key={v.id}>
                       <div
-                        className={`video-row ${dragVideo?.id === v.id ? 'dragging' : ''}`}
+                        className={`video-row ${dragVideo?.id === v.id ? 'dragging' : ''} ${isRowDropOver ? 'drag-over' : ''}`}
+                        data-video-drop-id={v.id}
+                        data-module-drop-id={mod.id}
                         draggable
-                        onDragStart={() => setDragVideo({ id: v.id, moduleId: mod.id })}
-                        onDragOver={(e) => e.preventDefault()}
-                        onDrop={() => handleVideoDrop(mod.id, v.id)}
-                        onDragEnd={() => setDragVideo(null)}
+                        onDragStart={(e) => {
+                          setDragVideo({ id: v.id, moduleId: mod.id });
+                          e.dataTransfer.effectAllowed = 'move';
+                          e.dataTransfer.setData('text/plain', v.id);
+                        }}
+                        onDragOver={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          e.dataTransfer.dropEffect = 'move';
+                          if (dropTarget?.moduleId !== mod.id || dropTarget?.videoId !== v.id) {
+                            setDropTarget({ moduleId: mod.id, videoId: v.id });
+                          }
+                        }}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          const dtId = e.dataTransfer?.getData('text/plain') || undefined;
+                          void handleVideoDrop(mod.id, v.id, dtId);
+                        }}
+                        onDragEnd={clearDragState}
                       >
-                        <span className="drag-handle" title="Drag to reorder">
-                          <GripVertical size={15} />
-                        </span>
+                        <button
+                          type="button"
+                          className="drag-handle"
+                          title="Drag to reorder"
+                          aria-label={`Drag ${v.title} to reorder`}
+                          onPointerDown={(e) => startTouchHandleDrag(e, v.id, mod.id)}
+                        >
+                          <GripVertical size={16} />
+                        </button>
                         <div
                           className="thumb-wrap"
                           style={{ cursor: 'pointer' }}
                           onClick={() => navigate({ name: 'watch', videoId: v.id, startAtSec: v.lastPositionSec })}
                         >
-                          <img src={v.thumbnailUrl || getYouTubeThumbnail(v.youtubeId)} alt={v.title} loading="lazy" />
+                          <img
+                            src={v.thumbnailUrl || getYouTubeThumbnail(v.youtubeId)}
+                            alt={v.title}
+                            loading="lazy"
+                            draggable={false}
+                          />
                           <span className="thumb-overlay-time">{formatDuration(v.durationSec)}</span>
                           <div className="thumb-progress-bar">
                             <div style={{ width: `${v.completed ? 100 : pct}%` }} />
@@ -440,6 +578,50 @@ export const CourseDetailView: React.FC<Props> = ({ courseId }) => {
                           </div>
                         </div>
                         <div className="video-row-actions">
+                          {modVideos.length > 1 && (
+                            <>
+                              <button
+                                type="button"
+                                className="btn-icon"
+                                title="Move up"
+                                aria-label={`Move ${v.title} up`}
+                                disabled={vIdx === 0}
+                                onClick={() => void handleStepReorder(v.id, mod.id, -1)}
+                              >
+                                <ArrowUp size={13} />
+                              </button>
+                              <button
+                                type="button"
+                                className="btn-icon"
+                                title="Move down"
+                                aria-label={`Move ${v.title} down`}
+                                disabled={vIdx === modVideos.length - 1}
+                                onClick={() => void handleStepReorder(v.id, mod.id, 1)}
+                              >
+                                <ArrowDown size={13} />
+                              </button>
+                            </>
+                          )}
+                          {courseModules.length > 1 && (
+                            <select
+                              className="select video-move-select"
+                              aria-label={`Move ${v.title} to module`}
+                              title="Move to module"
+                              value={mod.id}
+                              onChange={(e) => {
+                                const nextModId = e.target.value;
+                                if (nextModId && nextModId !== mod.id) {
+                                  void moveVideoToModule(v.id, nextModId);
+                                }
+                              }}
+                            >
+                              {courseModules.map((m) => (
+                                <option key={m.id} value={m.id}>
+                                  {m.title}
+                                </option>
+                              ))}
+                            </select>
+                          )}
                           <button
                             className="btn btn-primary btn-sm"
                             onClick={() => navigate({ name: 'watch', videoId: v.id, startAtSec: v.lastPositionSec })}
@@ -449,6 +631,7 @@ export const CourseDetailView: React.FC<Props> = ({ courseId }) => {
                           <button
                             className="btn-icon"
                             title="Edit video"
+                            aria-label={`Edit ${v.title}`}
                             onClick={() => setVideoModal({ moduleId: mod.id, editing: v })}
                           >
                             <Edit3 size={14} />
@@ -456,6 +639,7 @@ export const CourseDetailView: React.FC<Props> = ({ courseId }) => {
                           <button
                             className="btn-icon"
                             title="Delete video"
+                            aria-label={`Delete ${v.title}`}
                             onClick={() => {
                               if (window.confirm(`Remove "${v.title}" from this course?`)) {
                                 deleteVideo(v.id);
