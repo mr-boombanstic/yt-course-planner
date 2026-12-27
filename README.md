@@ -9,7 +9,10 @@ It solves the three biggest problems when learning from long YouTube videos:
 
 ## Features
 - **Course Hierarchy**: `Courses → Modules → Videos → Chapters/Chunks` with drag-and-drop reordering, priority levels, tags, target deadlines, and daily study-pace calculator.
-- **Zero-Key YouTube Support**: Built-in YouTube IFrame player + smart paste parser for video URLs, `?t=` start times, and raw description timestamps. Includes an embed-blocked fallback (*Open in YouTube at timestamp* + manual checkpoint input).
+- **Zero-Key YouTube Parser + Auto-Fetch (`yt-dlp` / Native)**:
+  - **Windows & Linux (Tauri)**: Built-in Rust command automatically runs your local `yt-dlp` (when installed) and falls back to native CORS-free HTTP extraction to pull exact titles, durations, descriptions, creator chapters, and transcripts.
+  - **Android (Capacitor)**: Uses native Android HTTP (`CapacitorHttp`) to pull video descriptions and caption transcripts directly on the phone.
+  - **Web / PWA**: Optional local helper script (`python3 scripts/transcript-server.py`, powered by `yt-dlp`) configurable in *Settings → Local yt-dlp Helper URL*, plus zero-setup description/transcript pasting.
 - **Optional YouTube Data API v3 Key**: Configure locally in *Settings* for full playlist imports, exact durations, and automatic chapter extraction.
 - **Timestamped Markdown Notes**: Notes, bookmarks, active-recall takeaways, and *Revisit later* confusion flags with code blocks and global `⌘K` / `Ctrl+K` search.
 - **Local-First + Zero-Server Sharing**: Persisted in `IndexedDB` (`Dexie`) behind a pluggable `SyncProvider` interface (`src/lib/sync.ts`). Export/import full backups or single courses as `.json` (with optional progress stripping) or shareable URL-fragment links (`#import=...`).

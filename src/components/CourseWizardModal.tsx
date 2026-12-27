@@ -5,6 +5,11 @@ import { getChapterSourceBadge } from '../lib/chapters';
 import { formatDuration, parseTimestampToSec } from '../lib/format';
 import { segmentTranscriptToTopics } from '../lib/transcript';
 import {
+  fetchYouTubeIntel,
+  formatChaptersAsDescriptionText,
+  getActivePlatformLabel,
+} from '../lib/transcriptFetcher';
+import {
   buildAutoChunks,
   extractYouTubeUrlsFromText,
   fetchOEmbedMetadata,
@@ -122,12 +127,48 @@ export const CourseWizardModal: React.FC = () => {
           }
         }
 
+        const canUseIntel =
+          getActivePlatformLabel() !== 'web' || Boolean(settings.transcriptHelperUrl.trim());
+
         for (let i = 0; i < videoLinks.length; i++) {
           const link = videoLinks[i];
           const vid = link.youtubeId!;
           const apiMeta = apiMetaMap.get(vid);
           let resolvedTitle = apiMeta?.title ?? '';
           let resolvedChannel = apiMeta?.channelTitle;
+          let intelChapters: Chapter[] = [];
+          let intelTranscript = '';
+          let intelDescription = '';
+          let intelDurationSec: number | undefined;
+          let intelRawText = '';
+
+          if (canUseIntel && chapterMode !== 'auto') {
+            try {
+              const intel = await fetchYouTubeIntel(vid, {
+                helperUrl: settings.transcriptHelperUrl,
+              });
+              if (!resolvedTitle && intel.title) resolvedTitle = intel.title;
+              if (!resolvedChannel && intel.channelTitle) resolvedChannel = intel.channelTitle;
+              if (intel.durationSec && intel.durationSec > 0) intelDurationSec = intel.durationSec;
+              if (intel.description) intelDescription = intel.description;
+              if (intel.transcript?.trim()) intelTranscript = intel.transcript;
+
+              if (intel.chapters.length > 0) {
+                intelRawText = formatChaptersAsDescriptionText(intel.chapters);
+                intelChapters = parseChaptersFromDescription(intelRawText, intelDurationSec);
+              } else if (intelDescription) {
+                const descParsed = parseChaptersFromDescription(intelDescription, intelDurationSec, {
+                  minChapters: 2,
+                });
+                if (descParsed.length > 0) {
+                  intelChapters = descParsed;
+                  intelRawText = intelDescription;
+                }
+              }
+            } catch {
+              // Silent fallback to API/oEmbed/local paste below
+            }
+          }
 
           if (!resolvedTitle) {
             const oembed = await fetchOEmbedMetadata(vid);
@@ -135,7 +176,7 @@ export const CourseWizardModal: React.FC = () => {
             if (oembed?.channelTitle) resolvedChannel = oembed.channelTitle;
           }
 
-          let durationSec = apiMeta?.durationSec ?? Math.max(5, defaultDurationMin) * 60;
+          let durationSec = apiMeta?.durationSec ?? intelDurationSec ?? Math.max(5, defaultDurationMin) * 60;
           let pastedParsed: Chapter[] = [];
           let usedDescriptionText = '';
 
@@ -160,24 +201,51 @@ export const CourseWizardModal: React.FC = () => {
             }
           }
 
+          let autoTranscriptChapters: Chapter[] = [];
+          if (
+            pastedParsed.length === 0 &&
+            intelChapters.length === 0 &&
+            intelTranscript &&
+            chapterMode !== 'auto'
+          ) {
+            const analysis = segmentTranscriptToTopics(intelTranscript, {
+              totalDurationSec: durationSec,
+              sensitivity,
+            });
+            autoTranscriptChapters = analysis.chapters;
+            if (analysis.detectedDurationSec > durationSec) {
+              durationSec = analysis.detectedDurationSec;
+            }
+          }
+
           // If creator timestamps extend past the default/entered duration, grow duration to fit
-          if (pastedParsed.length > 0) {
-            const lastEnd = pastedParsed[pastedParsed.length - 1].endSec;
+          const chosenParsed =
+            pastedParsed.length > 0
+              ? pastedParsed
+              : intelChapters.length > 0
+                ? intelChapters
+                : autoTranscriptChapters;
+          if (chosenParsed.length > 0) {
+            const lastEnd = chosenParsed[chosenParsed.length - 1].endSec;
             if (lastEnd > durationSec) {
               durationSec = lastEnd;
             }
           }
 
           if (videoLinks.length === 1 && chapterMode === 'description' && rawChapters.trim() && pastedParsed.length === 0) {
-            toast('No timestamps recognized in the description box — using fallback chunks.', 'info');
+            toast('No timestamps recognized in the description box — using best available fallback.', 'info');
           }
 
           const chapters =
             pastedParsed.length > 0
               ? pastedParsed
-              : apiMeta?.chapters?.length && chapterMode !== 'auto'
-                ? apiMeta.chapters
-                : buildAutoChunks(durationSec, settings.autoChunkMinutes);
+              : intelChapters.length > 0 && chapterMode !== 'auto'
+                ? intelChapters
+                : autoTranscriptChapters.length > 0 && chapterMode !== 'auto'
+                  ? autoTranscriptChapters
+                  : apiMeta?.chapters?.length && chapterMode !== 'auto'
+                    ? apiMeta.chapters
+                    : buildAutoChunks(durationSec, settings.autoChunkMinutes);
 
           collected.push({
             key: `${vid}-${i}-${Date.now()}`,
@@ -189,7 +257,7 @@ export const CourseWizardModal: React.FC = () => {
             durationSec,
             startSec: link.startSec,
             chapters,
-            rawChapterText: usedDescriptionText,
+            rawChapterText: usedDescriptionText || (intelChapters.length > 0 ? intelRawText : ''),
           });
         }
       }

@@ -7,6 +7,7 @@ import { useApp } from '../state/AppContext';
 export const SettingsView: React.FC = () => {
   const { settings, updateSettings, toggleTheme, importBackup, clearAllData, toast, courses, videos } = useApp();
   const [apiKeyDraft, setApiKeyDraft] = useState(settings.youtubeApiKey);
+  const [helperUrlDraft, setHelperUrlDraft] = useState(settings.transcriptHelperUrl ?? '');
   const [exportOpen, setExportOpen] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -146,6 +147,69 @@ export const SettingsView: React.FC = () => {
             />
             <span>Show lightweight confetti & completion celebrations</span>
           </label>
+        </div>
+      </section>
+
+      {/* Auto-Fetch Transcripts & Chapters (yt-dlp / Native) */}
+      <section className="surface stack-md">
+        <div className="flex-row">
+          <Download size={17} style={{ color: 'var(--teal)' }} />
+          <h2>Auto-Fetch Transcripts & Chapters (yt-dlp)</h2>
+        </div>
+        <p className="field-hint">
+          • <strong>Windows / Linux app</strong>: Automatically runs your local <code>yt-dlp</code> (if installed) and falls back to native Rust HTTP extraction — no browser CORS block.<br />
+          • <strong>Android app</strong>: Uses native Android HTTP (<code>CapacitorHttp</code>) directly on the phone to fetch descriptions & captions.<br />
+          • <strong>Web browser</strong>: Optionally run <code>python3 scripts/transcript-server.py</code> on your machine (requires <code>pip install -U yt-dlp</code>) and enter its URL below.
+        </p>
+        <div className="flex-row flex-wrap">
+          <input
+            type="url"
+            className="input mono"
+            style={{ flex: '1 1 200px', minWidth: 0 }}
+            placeholder="http://127.0.0.1:8765"
+            value={helperUrlDraft}
+            onChange={(e) => setHelperUrlDraft(e.target.value)}
+          />
+          <button
+            className="btn btn-primary btn-sm"
+            onClick={async () => {
+              await updateSettings({ transcriptHelperUrl: helperUrlDraft.trim() });
+              toast(
+                helperUrlDraft.trim() ? 'Local yt-dlp helper URL saved' : 'Local yt-dlp helper URL cleared',
+                'success'
+              );
+            }}
+          >
+            Save URL
+          </button>
+          <button
+            className="btn btn-secondary btn-sm"
+            onClick={async () => {
+              const base = helperUrlDraft.trim().replace(/\/+$/, '');
+              if (!base) {
+                toast('Enter a helper URL like http://127.0.0.1:8765 first.', 'info');
+                return;
+              }
+              try {
+                const res = await fetch(`${base}/health`);
+                const json = (await res.json()) as { ok?: boolean; ytDlpAvailable?: boolean };
+                if (res.ok && json.ok) {
+                  toast(
+                    json.ytDlpAvailable
+                      ? 'Helper connected & yt-dlp detected!'
+                      : 'Helper connected, but yt-dlp is not installed (run pip install -U yt-dlp).',
+                    json.ytDlpAvailable ? 'success' : 'info'
+                  );
+                } else {
+                  toast('Helper responded with an unexpected error.', 'error');
+                }
+              } catch {
+                toast('Could not reach helper server. Make sure scripts/transcript-server.py is running.', 'error');
+              }
+            }}
+          >
+            Test helper
+          </button>
         </div>
       </section>
 

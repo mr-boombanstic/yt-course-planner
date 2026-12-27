@@ -109,6 +109,7 @@ export interface AppSettings {
   pomodoroBreakMinutes: number;
   dailyGoalMinutes: number;
   youtubeApiKey: string;
+  transcriptHelperUrl: string;
   promptPauseNoteOnExit: boolean;
   promptActiveRecallOnChunk: boolean;
   enableRewards: boolean;
@@ -201,6 +202,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   pomodoroBreakMinutes: 5,
   dailyGoalMinutes: 45,
   youtubeApiKey: '',
+  transcriptHelperUrl: '',
   promptPauseNoteOnExit: true,
   promptActiveRecallOnChunk: true,
   enableRewards: true,

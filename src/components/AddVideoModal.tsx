@@ -4,6 +4,11 @@ import { ChapterMode, ChapterSourceEditor } from './ChapterSourceEditor';
 import { formatTimestamp, parseTimestampToSec, uid } from '../lib/format';
 import { segmentTranscriptToTopics } from '../lib/transcript';
 import {
+  fetchYouTubeIntel,
+  formatChaptersAsDescriptionText,
+  getActivePlatformLabel,
+} from '../lib/transcriptFetcher';
+import {
   buildAutoChunks,
   fetchOEmbedMetadata,
   fetchVideosViaApi,
@@ -69,6 +74,60 @@ export const AddVideoModal: React.FC<Props> = ({ open, courseId, moduleId, editi
     }
     setFetching(true);
     try {
+      const canUseIntel =
+        getActivePlatformLabel() !== 'web' || Boolean(settings.transcriptHelperUrl.trim());
+
+      if (canUseIntel) {
+        try {
+          const intel = await fetchYouTubeIntel(parsed.youtubeId, {
+            helperUrl: settings.transcriptHelperUrl,
+          });
+          if (intel.title) setTitle(intel.title);
+          if (intel.durationSec && intel.durationSec > 0) {
+            setDurationInput(`${Math.max(1, Math.round(intel.durationSec / 60))}`);
+          }
+
+          let foundCreatorChapters = false;
+          if (intel.chapters.length > 0) {
+            setChapterText(formatChaptersAsDescriptionText(intel.chapters));
+            setChapterMode('description');
+            foundCreatorChapters = true;
+          } else if (intel.description) {
+            const descChapters = parseChaptersFromDescription(intel.description, intel.durationSec, {
+              minChapters: 2,
+            });
+            if (descChapters.length > 0) {
+              setChapterText(
+                descChapters.map((c) => `${formatTimestamp(c.startSec)} ${c.title}`).join('\n')
+              );
+              setChapterMode('description');
+              foundCreatorChapters = true;
+            }
+          }
+
+          if (intel.transcript?.trim()) {
+            setTranscriptText(intel.transcript);
+            if (!foundCreatorChapters) {
+              setChapterMode('transcript');
+            }
+          }
+
+          const parts = [`Fetched via ${intel.source}`];
+          if (foundCreatorChapters) parts.push('chapters ready');
+          if (intel.transcript?.trim()) parts.push('transcript loaded');
+          toast(parts.join(' • '), 'success');
+          if (intel.warning && !intel.transcript?.trim()) {
+            toast(intel.warning, 'info');
+          }
+          return;
+        } catch (err) {
+          toast(
+            err instanceof Error ? err.message : 'Auto-transcript fetch failed — trying fallback.',
+            'info'
+          );
+        }
+      }
+
       if (settings.youtubeApiKey.trim()) {
         const items = await fetchVideosViaApi([parsed.youtubeId], settings.youtubeApiKey, settings.autoChunkMinutes);
         const item = items[0];
@@ -90,7 +149,7 @@ export const AddVideoModal: React.FC<Props> = ({ open, courseId, moduleId, editi
       const oembed = await fetchOEmbedMetadata(parsed.youtubeId);
       if (oembed?.title) {
         setTitle(oembed.title);
-        toast('Fetched video title via oEmbed', 'success');
+        toast('Fetched title via oEmbed. Paste description or transcript below (or use Desktop/Android app for auto-fetch).', 'success');
       } else {
         toast('Could not auto-fetch title (offline or blocked). You can enter it manually.', 'info');
       }
