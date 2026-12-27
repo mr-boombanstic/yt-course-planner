@@ -1,0 +1,342 @@
+import React, { useMemo, useState } from 'react';
+import { Loader2, Plus, Sparkles, Trash2, X } from 'lucide-react';
+import { ChapterMode, ChapterSourceEditor } from './ChapterSourceEditor';
+import { parseTimestampToSec, uid } from '../lib/format';
+import { segmentTranscriptToTopics } from '../lib/transcript';
+import {
+  buildAutoChunks,
+  fetchOEmbedMetadata,
+  fetchVideosViaApi,
+  getYouTubeThumbnail,
+  parseChaptersFromDescription,
+  parseYouTubeUrl,
+} from '../lib/youtube';
+import { useApp } from '../state/AppContext';
+import { Chapter, Priority, ResourceLink, VideoItem } from '../types/models';
+
+interface Props {
+  open: boolean;
+  courseId: string;
+  moduleId: string;
+  editingVideo?: VideoItem | null;
+  onClose: () => void;
+}
+
+export const AddVideoModal: React.FC<Props> = ({ open, courseId, moduleId, editingVideo, onClose }) => {
+  const { addVideo, updateVideo, settings, toast } = useApp();
+
+  const [urlInput, setUrlInput] = useState(editingVideo?.url ?? '');
+  const [title, setTitle] = useState(editingVideo?.title ?? '');
+  const [durationInput, setDurationInput] = useState(
+    editingVideo ? `${Math.max(1, Math.round(editingVideo.durationSec / 60))}` : '45'
+  );
+  const [priority, setPriority] = useState<Priority>(editingVideo?.priority ?? 'medium');
+  const [chapterText, setChapterText] = useState(
+    editingVideo?.chapters && editingVideo.chapters.some((c) => !c.isAutoChunk)
+      ? editingVideo.chapters
+          .map((c) => `${Math.floor(c.startSec / 60)}:${String(c.startSec % 60).padStart(2, '0')} ${c.title}`)
+          .join('\n')
+      : ''
+  );
+  const [transcriptText, setTranscriptText] = useState('');
+  const [chapterMode, setChapterMode] = useState<ChapterMode>(
+    editingVideo?.chapters?.some((c) => c.source === 'creator' || (!c.isAutoChunk && !c.source))
+      ? 'description'
+      : editingVideo?.chapters?.some((c) => c.source === 'transcript')
+        ? 'transcript'
+        : 'description'
+  );
+  const [sensitivity, setSensitivity] = useState(0.5);
+  const [resources, setResources] = useState<ResourceLink[]>(editingVideo?.resources ?? []);
+  const [resLabel, setResLabel] = useState('');
+  const [resUrl, setResUrl] = useState('');
+  const [fetching, setFetching] = useState(false);
+
+  const computedDurationSec = useMemo(() => {
+    const durParsed = durationInput.includes(':')
+      ? parseTimestampToSec(durationInput)
+      : Math.max(1, Number(durationInput) || 45) * 60;
+    return Math.max(60, durParsed ?? 2700);
+  }, [durationInput]);
+
+  if (!open) return null;
+
+  const handleFetchDetails = async () => {
+    const parsed = parseYouTubeUrl(urlInput);
+    if (!parsed?.youtubeId) {
+      toast('Enter a valid YouTube video URL first.', 'error');
+      return;
+    }
+    setFetching(true);
+    try {
+      if (settings.youtubeApiKey.trim()) {
+        const items = await fetchVideosViaApi([parsed.youtubeId], settings.youtubeApiKey, settings.autoChunkMinutes);
+        const item = items[0];
+        if (item) {
+          setTitle(item.title);
+          setDurationInput(`${Math.max(1, Math.round(item.durationSec / 60))}`);
+          if (item.chapters.some((c) => !c.isAutoChunk)) {
+            setChapterMode('description');
+            setChapterText(
+              item.chapters
+                .map((c) => `${Math.floor(c.startSec / 60)}:${String(c.startSec % 60).padStart(2, '0')} ${c.title}`)
+                .join('\n')
+            );
+          }
+          toast('Fetched metadata from YouTube API', 'success');
+          return;
+        }
+      }
+      const oembed = await fetchOEmbedMetadata(parsed.youtubeId);
+      if (oembed?.title) {
+        setTitle(oembed.title);
+        toast('Fetched video title via oEmbed', 'success');
+      } else {
+        toast('Could not auto-fetch title (offline or blocked). You can enter it manually.', 'info');
+      }
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Metadata fetch failed.', 'error');
+    } finally {
+      setFetching(false);
+    }
+  };
+
+  const handleAddResource = () => {
+    if (!resUrl.trim()) return;
+    const normalized = resUrl.trim().startsWith('http') ? resUrl.trim() : `https://${resUrl.trim()}`;
+    setResources((prev) => [
+      ...prev,
+      {
+        id: uid('res'),
+        label: resLabel.trim() || normalized.replace(/^https?:\/\//, '').slice(0, 36),
+        url: normalized,
+      },
+    ]);
+    setResLabel('');
+    setResUrl('');
+  };
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const parsed = parseYouTubeUrl(urlInput);
+    if (!parsed?.youtubeId) {
+      toast('Please enter a valid YouTube video URL.', 'error');
+      return;
+    }
+
+    let finalDurationSec = computedDurationSec;
+    let chapters: Chapter[];
+
+    if (chapterMode === 'transcript' && transcriptText.trim()) {
+      const analysis = segmentTranscriptToTopics(transcriptText, {
+        totalDurationSec: computedDurationSec,
+        sensitivity,
+      });
+      chapters = analysis.chapters;
+      if (analysis.detectedDurationSec > finalDurationSec) {
+        finalDurationSec = analysis.detectedDurationSec;
+      }
+      if (chapters.length === 0) {
+        chapters = buildAutoChunks(finalDurationSec, settings.autoChunkMinutes);
+      }
+    } else if (chapterMode === 'description' && chapterText.trim()) {
+      chapters = parseChaptersFromDescription(chapterText, finalDurationSec);
+      if (chapters.length === 0) {
+        chapters = buildAutoChunks(finalDurationSec, settings.autoChunkMinutes);
+      }
+    } else if (
+      editingVideo &&
+      editingVideo.chapters.length > 0 &&
+      editingVideo.durationSec === finalDurationSec &&
+      chapterMode !== 'auto'
+    ) {
+      chapters = editingVideo.chapters;
+    } else {
+      chapters = buildAutoChunks(finalDurationSec, settings.autoChunkMinutes);
+    }
+
+    if (editingVideo) {
+      await updateVideo(editingVideo.id, {
+        youtubeId: parsed.youtubeId,
+        url: parsed.url,
+        title: title.trim() || editingVideo.title,
+        durationSec: finalDurationSec,
+        priority,
+        chapters,
+        resources,
+        thumbnailUrl: getYouTubeThumbnail(parsed.youtubeId),
+      });
+      toast('Video updated', 'success');
+    } else {
+      await addVideo({
+        courseId,
+        moduleId,
+        youtubeId: parsed.youtubeId,
+        url: parsed.url,
+        title: title.trim() || `Lesson (${parsed.youtubeId})`,
+        thumbnailUrl: getYouTubeThumbnail(parsed.youtubeId),
+        durationSec: finalDurationSec,
+        priority,
+        tags: [],
+        chapters,
+        resources,
+        lastPositionSec: parsed.startSec,
+      });
+    }
+    onClose();
+  };
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal-panel wide" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true">
+        <div className="modal-header">
+          <h2>{editingVideo ? 'Edit Video & Topic Chapters' : 'Add YouTube Video'}</h2>
+          <button className="btn-icon" onClick={onClose} aria-label="Close">
+            <X size={18} />
+          </button>
+        </div>
+
+        <form onSubmit={handleSave} style={{ display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+          <div className="modal-body">
+            <div className="field">
+              <label className="field-label" htmlFor="vid-url">
+                YouTube URL or Video ID *
+              </label>
+              <div className="flex-row">
+                <input
+                  id="vid-url"
+                  className="input mono"
+                  placeholder="https://www.youtube.com/watch?v=..."
+                  value={urlInput}
+                  onChange={(e) => setUrlInput(e.target.value)}
+                  required
+                  autoFocus
+                />
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={handleFetchDetails}
+                  disabled={fetching}
+                >
+                  {fetching ? <Loader2 size={14} className="spin" /> : <Sparkles size={14} />}
+                  Fetch
+                </button>
+              </div>
+            </div>
+
+            <div className="field">
+              <label className="field-label" htmlFor="vid-title">
+                Lesson title
+              </label>
+              <input
+                id="vid-title"
+                className="input"
+                placeholder="e.g., JavaScript Functions & Array Methods"
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+              />
+            </div>
+
+            <div className="field-row">
+              <div className="field">
+                <label className="field-label" htmlFor="vid-dur">
+                  Duration (minutes or hh:mm:ss)
+                </label>
+                <input
+                  id="vid-dur"
+                  className="input mono"
+                  placeholder="45 or 1:25:00"
+                  value={durationInput}
+                  onChange={(e) => setDurationInput(e.target.value)}
+                />
+              </div>
+              <div className="field">
+                <label className="field-label" htmlFor="vid-priority">
+                  Priority
+                </label>
+                <select
+                  id="vid-priority"
+                  className="select"
+                  value={priority}
+                  onChange={(e) => setPriority(e.target.value as Priority)}
+                >
+                  <option value="high">High</option>
+                  <option value="medium">Medium</option>
+                  <option value="low">Low</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="field">
+              <span className="field-label">Topic & Chapter Detection</span>
+              <ChapterSourceEditor
+                durationSec={computedDurationSec}
+                autoChunkMinutes={settings.autoChunkMinutes}
+                descriptionText={chapterText}
+                onDescriptionTextChange={setChapterText}
+                transcriptText={transcriptText}
+                onTranscriptTextChange={setTranscriptText}
+                mode={chapterMode}
+                onModeChange={setChapterMode}
+                sensitivity={sensitivity}
+                onSensitivityChange={setSensitivity}
+              />
+            </div>
+
+            <div className="field">
+              <span className="field-label">Attached resources (docs, GitHub, slides)</span>
+              <div className="flex-row">
+                <input
+                  className="input"
+                  placeholder="Label (e.g., GitHub repo)"
+                  value={resLabel}
+                  onChange={(e) => setResLabel(e.target.value)}
+                />
+                <input
+                  className="input"
+                  placeholder="https://..."
+                  value={resUrl}
+                  onChange={(e) => setResUrl(e.target.value)}
+                />
+                <button type="button" className="btn btn-secondary" onClick={handleAddResource}>
+                  <Plus size={15} />
+                </button>
+              </div>
+              {resources.length > 0 && (
+                <div className="stack-sm" style={{ marginTop: 4 }}>
+                  {resources.map((r) => (
+                    <div key={r.id} className="flex-between" style={{ padding: '6px 10px', borderRadius: 8, background: 'var(--bg-elevated)' }}>
+                      <a href={r.url} target="_blank" rel="noopener noreferrer" className="truncate" style={{ fontSize: 13 }}>
+                        {r.label}
+                      </a>
+                      <button
+                        type="button"
+                        className="btn-icon"
+                        onClick={() => setResources((prev) => prev.filter((x) => x.id !== r.id))}
+                        aria-label="Remove resource"
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="modal-footer">
+            <span className="field-hint">Tip: You can also split/merge chapters while watching.</span>
+            <div className="flex-row">
+              <button type="button" className="btn btn-ghost" onClick={onClose}>
+                Cancel
+              </button>
+              <button type="submit" id="save-video-btn" className="btn btn-primary">
+                {editingVideo ? 'Save changes' : 'Add video'}
+              </button>
+            </div>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+};
