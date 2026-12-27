@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>StudyTube Extension</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="popup">
+    <header class="header">
+      <div class="brand">
+        <img src="icons/icon-48.png" alt="StudyTube" class="brand-icon" />
+        <div>
+          <div class="brand-name">StudyTube</div>
+          <div class="brand-sub">Save YouTube to Course</div>
+        </div>
+      </div>
+      <button id="refresh-btn" class="status-pill is-checking" type="button" title="Check StudyTube Desktop connection">
+        <span class="status-dot"></span>
+        <span id="status-text">Checking...</span>
+      </button>
+    </header>
+
+    <main id="content" class="content">
+      <div id="empty-state" class="empty-state hidden">
+        <div class="empty-title">No YouTube video detected</div>
+        <p class="empty-desc">Open any YouTube video tab, then click this extension to send it directly to StudyTube or save a Course JSON file.</p>
+      </div>
+
+      <div id="video-view" class="stack hidden">
+        <div class="video-card">
+          <img id="video-thumb" class="video-thumb" alt="" />
+          <div class="video-meta">
+            <div id="video-title" class="video-title"></div>
+            <div id="video-channel" class="video-channel"></div>
+            <div class="video-chips">
+              <span id="chip-duration" class="chip"></span>
+              <span id="chip-chapters" class="chip chip-teal hidden"></span>
+            </div>
+          </div>
+        </div>
+
+        <div class="target-tabs" role="tablist">
+          <button id="tab-new" class="target-tab is-active" type="button" role="tab" aria-selected="true">New course</button>
+          <button id="tab-existing" class="target-tab" type="button" role="tab" aria-selected="false">Existing course</button>
+        </div>
+
+        <div id="panel-new" class="field">
+          <label for="course-title-input">Course name</label>
+          <input id="course-title-input" type="text" placeholder="Enter course title" maxlength="120" />
+        </div>
+
+        <div id="panel-existing" class="field hidden">
+          <label for="course-select">Add to course</label>
+          <select id="course-select"></select>
+          <span id="existing-hint" class="field-hint hidden">Open StudyTube Desktop to load your existing courses.</span>
+        </div>
+
+        <label id="start-time-row" class="check-row hidden">
+          <input id="use-current-time" type="checkbox" />
+          <span id="start-time-label">Start from current timestamp (0:00)</span>
+        </label>
+
+        <div class="actions">
+          <button id="send-desktop-btn" class="btn btn-primary" type="button">
+            Send to StudyTube Desktop
+          </button>
+          <button id="download-json-btn" class="btn btn-secondary" type="button">
+            Download Course JSON
+          </button>
+        </div>
+
+        <div id="feedback" class="feedback hidden" role="status"></div>
+      </div>
+    </main>
+
+    <details class="options">
+      <summary>Extension options</summary>
+      <div class="options-body">
+        <label class="check-row">
+          <input id="opt-inpage-btn" type="checkbox" checked />
+          <span>Show "StudyTube" button under YouTube videos</span>
+        </label>
+        <div class="field-inline">
+          <label for="opt-chunk-min">Fallback chunk size (JSON)</label>
+          <select id="opt-chunk-min">
+            <option value="10">10 min</option>
+            <option value="12" selected>12 min</option>
+            <option value="15">15 min</option>
+            <option value="20">20 min</option>
+          </select>
+        </div>
+        <p class="field-hint">
+          No cloud or API keys used. Connects locally to <code>127.0.0.1:43821</code> only when StudyTube Desktop is open.
+        </p>
+      </div>
+    </details>
+  </div>
+
+  <script src="utils.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

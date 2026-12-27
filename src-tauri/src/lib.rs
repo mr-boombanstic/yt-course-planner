@@ -1,9 +1,14 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fs;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::process::Command;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tauri::State;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -393,10 +398,285 @@ async fn fetch_youtube_intel(video_id: String) -> Result<FetchedYouTubeIntel, St
     .map_err(|e| format!("Task join error: {}", e))?
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BridgeCourseSummary {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub video_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtensionClip {
+    pub youtube_id: String,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub channel_title: Option<String>,
+    #[serde(default)]
+    pub thumbnail_url: Option<String>,
+    #[serde(default)]
+    pub duration_sec: Option<i64>,
+    #[serde(default)]
+    pub current_time_sec: Option<i64>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub target_mode: Option<String>,
+    #[serde(default)]
+    pub course_id: Option<String>,
+    #[serde(default)]
+    pub new_course_title: Option<String>,
+}
+
+#[derive(Clone, Default)]
+pub struct ExtensionBridgeState {
+    courses: Arc<Mutex<Vec<BridgeCourseSummary>>>,
+    pending_clips: Arc<Mutex<Vec<ExtensionClip>>>,
+}
+
+const EXTENSION_BRIDGE_ADDR: &str = "127.0.0.1:43821";
+const MAX_HEADER_BYTES: usize = 16 * 1024;
+const MAX_BODY_BYTES: usize = 512 * 1024;
+const MAX_PENDING_CLIPS: usize = 50;
+
+fn is_allowed_origin(origin: Option<&str>) -> bool {
+    match origin {
+        None => true,
+        Some(o) => {
+            o.starts_with("chrome-extension://")
+                || o.starts_with("moz-extension://")
+                || o.starts_with("extension://")
+        }
+    }
+}
+
+fn write_http_response(stream: &mut TcpStream, status: &str, body: &str, origin: Option<&str>) {
+    let allow_origin = origin
+        .filter(|o| is_allowed_origin(Some(o)))
+        .unwrap_or("*");
+    let resp = format!(
+        "HTTP/1.1 {}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: {}\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type\r\nConnection: close\r\n\r\n{}",
+        status,
+        body.len(),
+        allow_origin,
+        body
+    );
+    let _ = stream.write_all(resp.as_bytes());
+    let _ = stream.flush();
+}
+
+fn read_http_request(stream: &mut TcpStream) -> Option<(String, String, Option<String>, Vec<u8>)> {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+
+    let mut buffer = Vec::with_capacity(4096);
+    let mut temp = [0u8; 2048];
+    let header_end = loop {
+        if let Some(pos) = buffer.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos;
+        }
+        if buffer.len() > MAX_HEADER_BYTES {
+            return None;
+        }
+        match stream.read(&mut temp) {
+            Ok(0) => return None,
+            Ok(n) => buffer.extend_from_slice(&temp[..n]),
+            Err(_) => return None,
+        }
+    };
+
+    let header_text = String::from_utf8_lossy(&buffer[..header_end]).to_string();
+    let mut lines = header_text.lines();
+    let request_line = lines.next()?;
+    let mut parts = request_line.split_whitespace();
+    let method = parts.next()?.to_string();
+    let path = parts.next()?.split('?').next().unwrap_or("/").to_string();
+
+    let mut origin: Option<String> = None;
+    let mut content_length: usize = 0;
+
+    for line in lines {
+        if let Some((k, v)) = line.split_once(':') {
+            let key = k.trim().to_ascii_lowercase();
+            let val = v.trim();
+            if key == "origin" && !val.is_empty() {
+                origin = Some(val.to_string());
+            } else if key == "content-length" {
+                content_length = val.parse::<usize>().unwrap_or(0);
+            }
+        }
+    }
+
+    if content_length > MAX_BODY_BYTES {
+        return None;
+    }
+
+    let body_start = header_end + 4;
+    let mut body = buffer[body_start..].to_vec();
+    while body.len() < content_length {
+        match stream.read(&mut temp) {
+            Ok(0) => break,
+            Ok(n) => {
+                let remaining = content_length - body.len();
+                body.extend_from_slice(&temp[..n.min(remaining)]);
+            }
+            Err(_) => break,
+        }
+    }
+    body.truncate(content_length);
+
+    Some((method, path, origin, body))
+}
+
+fn handle_bridge_connection(mut stream: TcpStream, state: &ExtensionBridgeState) {
+    let Some((method, path, origin, body)) = read_http_request(&mut stream) else {
+        return;
+    };
+
+    if !is_allowed_origin(origin.as_deref()) {
+        write_http_response(
+            &mut stream,
+            "403 Forbidden",
+            r#"{"ok":false,"error":"Origin not allowed. Use the StudyTube browser extension."}"#,
+            None,
+        );
+        return;
+    }
+
+    if method == "OPTIONS" {
+        write_http_response(&mut stream, "204 No Content", "", origin.as_deref());
+        return;
+    }
+
+    match (method.as_str(), path.as_str()) {
+        ("GET", "/api/status") => {
+            let json = serde_json::json!({
+                "ok": true,
+                "app": "StudyTube",
+                "version": env!("CARGO_PKG_VERSION"),
+            })
+            .to_string();
+            write_http_response(&mut stream, "200 OK", &json, origin.as_deref());
+        }
+        ("GET", "/api/courses") => {
+            let courses = state
+                .courses
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or_default();
+            let json = serde_json::json!({
+                "ok": true,
+                "courses": courses,
+            })
+            .to_string();
+            write_http_response(&mut stream, "200 OK", &json, origin.as_deref());
+        }
+        ("POST", "/api/add-video") => {
+            let parsed = serde_json::from_slice::<ExtensionClip>(&body);
+            let Ok(mut clip) = parsed else {
+                write_http_response(
+                    &mut stream,
+                    "400 Bad Request",
+                    r#"{"ok":false,"error":"Invalid JSON payload."}"#,
+                    origin.as_deref(),
+                );
+                return;
+            };
+
+            clip.youtube_id = clip.youtube_id.trim().to_string();
+            if !is_valid_video_id(&clip.youtube_id) {
+                write_http_response(
+                    &mut stream,
+                    "400 Bad Request",
+                    r#"{"ok":false,"error":"Invalid YouTube video ID."}"#,
+                    origin.as_deref(),
+                );
+                return;
+            }
+
+            if let Ok(mut queue) = state.pending_clips.lock() {
+                if queue.len() >= MAX_PENDING_CLIPS {
+                    queue.remove(0);
+                }
+                queue.push(clip);
+            }
+
+            write_http_response(
+                &mut stream,
+                "200 OK",
+                r#"{"ok":true,"queued":true}"#,
+                origin.as_deref(),
+            );
+        }
+        _ => {
+            write_http_response(
+                &mut stream,
+                "404 Not Found",
+                r#"{"ok":false,"error":"Not found."}"#,
+                origin.as_deref(),
+            );
+        }
+    }
+}
+
+fn spawn_extension_bridge(state: ExtensionBridgeState) {
+    thread::spawn(move || {
+        let listener = match TcpListener::bind(EXTENSION_BRIDGE_ADDR) {
+            Ok(l) => l,
+            Err(err) => {
+                eprintln!(
+                    "StudyTube extension bridge could not bind {}: {}",
+                    EXTENSION_BRIDGE_ADDR, err
+                );
+                return;
+            }
+        };
+
+        for stream in listener.incoming().flatten() {
+            let st = state.clone();
+            thread::spawn(move || handle_bridge_connection(stream, &st));
+        }
+    });
+}
+
+#[tauri::command]
+fn update_extension_courses(
+    state: State<'_, ExtensionBridgeState>,
+    courses: Vec<BridgeCourseSummary>,
+) -> Result<(), String> {
+    if let Ok(mut guard) = state.courses.lock() {
+        *guard = courses;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn drain_extension_clips(
+    state: State<'_, ExtensionBridgeState>,
+) -> Result<Vec<ExtensionClip>, String> {
+    if let Ok(mut guard) = state.pending_clips.lock() {
+        return Ok(guard.drain(..).collect());
+    }
+    Ok(Vec::new())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let bridge_state = ExtensionBridgeState::default();
+    spawn_extension_bridge(bridge_state.clone());
+
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![fetch_youtube_intel])
+        .manage(bridge_state)
+        .invoke_handler(tauri::generate_handler![
+            fetch_youtube_intel,
+            update_extension_courses,
+            drain_extension_clips
+        ])
         .run(tauri::generate_context!())
         .expect("error while running StudyTube");
 }

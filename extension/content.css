@@ -1,0 +1,72 @@
+.studytube-yt-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 14px;
+  margin-left: 8px;
+  border-radius: 18px;
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  background: rgba(15, 23, 34, 0.9);
+  color: #e2e8f0;
+  font-family: "Roboto", "Arial", sans-serif;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background 140ms ease, border-color 140ms ease, transform 120ms ease;
+}
+
+.studytube-yt-btn:hover {
+  background: rgba(20, 34, 51, 0.98);
+  border-color: rgba(56, 189, 248, 0.75);
+}
+
+.studytube-yt-btn:active {
+  transform: scale(0.97);
+}
+
+.studytube-yt-btn.is-sending {
+  opacity: 0.72;
+  cursor: wait;
+}
+
+.studytube-yt-btn.is-done {
+  border-color: rgba(45, 212, 191, 0.7);
+  background: rgba(13, 45, 44, 0.95);
+  color: #5eead4;
+}
+
+.studytube-yt-btn.is-offline {
+  border-color: rgba(245, 158, 11, 0.65);
+  color: #fcd34d;
+}
+
+.studytube-yt-btn svg {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+}
+
+.studytube-yt-toast {
+  position: fixed;
+  right: 20px;
+  bottom: 24px;
+  z-index: 2147483647;
+  max-width: 340px;
+  padding: 11px 14px;
+  border-radius: 10px;
+  background: #0f1319;
+  color: #f1f5f9;
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+  font-family: "Roboto", "Arial", sans-serif;
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.studytube-yt-toast.is-warn {
+  border-color: rgba(245, 158, 11, 0.55);
+}

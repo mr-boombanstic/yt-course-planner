@@ -110,9 +110,25 @@ jobs:
           path: release-android/StudyTube-android.apk
           if-no-files-found: error
 
+  chrome-extension:
+    name: Chrome Extension
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate & package Chrome extension
+        run: |
+          node -e "JSON.parse(require('fs').readFileSync('extension/manifest.json','utf8'))"
+          mkdir -p release-extension
+          (cd extension && zip -r ../release-extension/StudyTube-chrome-extension.zip .)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: studytube-chrome-extension
+          path: release-extension/StudyTube-chrome-extension.zip
+          if-no-files-found: error
+
   publish-release:
     name: Publish GitHub Release
-    needs: [web-and-tests, desktop-tauri, android-apk]
+    needs: [web-and-tests, desktop-tauri, android-apk, chrome-extension]
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
@@ -152,6 +168,7 @@ jobs:
             Install **StudyTube** on your platform:
             - **Windows**: `.exe` (NSIS installer) or `.msi`
             - **Linux**: `.AppImage` (portable) or `.deb` (Debian/Ubuntu)
+            - **Chrome / Edge / Brave Extension**: `StudyTube-chrome-extension.zip` (unzip → `chrome://extensions` → Developer mode → Load unpacked)
             - **Android**: `StudyTube-android.apk` (enable *Install unknown apps* if prompted)
             - **Web / PWA**: `StudyTube-web-pwa.zip` (static bundle ready to host)
           files: dist-release/*

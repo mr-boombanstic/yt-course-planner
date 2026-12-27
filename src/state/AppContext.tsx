@@ -1,8 +1,14 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { launchConfetti } from '../lib/confetti';
 import { db, loadAllData, resetDatabase } from '../lib/db';
+import {
+  drainExtensionClips,
+  resolveExtensionClip,
+  syncCoursesToExtensionBridge,
+} from '../lib/extensionBridge';
 import { uid } from '../lib/format';
 import { decodeCourseShareHash, remapBackupIds } from '../lib/sharing';
+import { isTauriRuntime } from '../lib/transcriptFetcher';
 import {
   AppSettings,
   AppView,
@@ -609,6 +615,136 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setView({ name: 'home' });
     toast('All local study data cleared', 'info');
   }, [toast]);
+
+  const bridgeStateRef = useRef({
+    courses,
+    modules,
+    videos,
+    settings,
+    createCourse,
+    createModule,
+    addVideo,
+    toast,
+  });
+  bridgeStateRef.current = {
+    courses,
+    modules,
+    videos,
+    settings,
+    createCourse,
+    createModule,
+    addVideo,
+    toast,
+  };
+
+  // Desktop-only: keep local extension bridge course dropdown up to date (no-op on Android & Web).
+  useEffect(() => {
+    if (!ready || !isTauriRuntime()) return;
+    const summaries = courses.map((c) => ({
+      id: c.id,
+      title: c.title,
+      videoCount: videos.filter((v) => v.courseId === c.id).length,
+    }));
+    void syncCoursesToExtensionBridge(summaries);
+  }, [ready, courses, videos]);
+
+  // Desktop-only: receive videos sent from the StudyTube Chrome extension and auto-fetch description/transcript.
+  useEffect(() => {
+    if (!ready || !isTauriRuntime()) return;
+    let cancelled = false;
+    let busy = false;
+
+    const poll = async () => {
+      if (busy || cancelled) return;
+      const clips = await drainExtensionClips();
+      if (clips.length === 0 || cancelled) return;
+
+      busy = true;
+      try {
+        for (const clip of clips) {
+          if (cancelled) break;
+          const st = bridgeStateRef.current;
+          st.toast(`Fetching details for "${clip.title || clip.youtubeId}"...`, 'info');
+          const resolved = await resolveExtensionClip(clip, st.settings.autoChunkMinutes);
+          if (cancelled) break;
+
+          const fresh = bridgeStateRef.current;
+          const existingCourse =
+            resolved.targetMode === 'existing-course' && resolved.courseId
+              ? fresh.courses.find((c) => c.id === resolved.courseId)
+              : undefined;
+
+          if (existingCourse) {
+            let targetMod = fresh.modules
+              .filter((m) => m.courseId === existingCourse.id)
+              .sort((a, b) => a.order - b.order)[0];
+            if (!targetMod) {
+              targetMod = await fresh.createModule(existingCourse.id, 'Module 1 — Core Lessons');
+            }
+            await fresh.addVideo({
+              courseId: existingCourse.id,
+              moduleId: targetMod.id,
+              youtubeId: resolved.youtubeId,
+              url: resolved.url,
+              title: resolved.title,
+              channelTitle: resolved.channelTitle,
+              thumbnailUrl: resolved.thumbnailUrl,
+              durationSec: resolved.durationSec,
+              priority: existingCourse.priority,
+              tags: [],
+              chapters: resolved.chapters,
+              resources: [],
+              lastPositionSec: resolved.lastPositionSec,
+            });
+            fresh.toast(
+              `Added "${resolved.title}" using ${resolved.chapterSourceLabel} (${resolved.chapters.length} parts)`,
+              'success'
+            );
+          } else {
+            await fresh.createCourse({
+              title: resolved.newCourseTitle,
+              description: resolved.channelTitle ? `Saved from YouTube · ${resolved.channelTitle}` : 'Saved from Chrome extension',
+              tags: ['youtube'],
+              priority: 'medium',
+              initialVideos: [
+                {
+                  youtubeId: resolved.youtubeId,
+                  url: resolved.url,
+                  title: resolved.title,
+                  channelTitle: resolved.channelTitle,
+                  thumbnailUrl: resolved.thumbnailUrl,
+                  durationSec: resolved.durationSec,
+                  chapters: resolved.chapters,
+                  lastPositionSec: resolved.lastPositionSec,
+                },
+              ],
+            });
+            fresh.toast(
+              `Chapters ready: ${resolved.chapters.length} via ${resolved.chapterSourceLabel}`,
+              'success'
+            );
+          }
+        }
+      } catch (err) {
+        bridgeStateRef.current.toast(
+          err instanceof Error ? err.message : 'Failed to add video from Chrome extension',
+          'error'
+        );
+      } finally {
+        busy = false;
+      }
+    };
+
+    const timer = window.setInterval(() => {
+      void poll();
+    }, 1500);
+    void poll();
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [ready]);
 
   const value = useMemo<AppContextValue>(
     () => ({
