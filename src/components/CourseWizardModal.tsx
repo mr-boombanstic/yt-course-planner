@@ -137,6 +137,7 @@ export const CourseWizardModal: React.FC = () => {
 
           let durationSec = apiMeta?.durationSec ?? Math.max(5, defaultDurationMin) * 60;
           let pastedParsed: Chapter[] = [];
+          let usedDescriptionText = '';
 
           if (videoLinks.length === 1 && chapterMode === 'transcript' && transcriptText.trim()) {
             const analysis = segmentTranscriptToTopics(transcriptText, {
@@ -149,6 +150,26 @@ export const CourseWizardModal: React.FC = () => {
             }
           } else if (videoLinks.length === 1 && chapterMode === 'description' && rawChapters.trim()) {
             pastedParsed = parseChaptersFromDescription(rawChapters, durationSec);
+            if (pastedParsed.length > 0) usedDescriptionText = rawChapters;
+          } else if (videoLinks.length === 1 && chapterMode !== 'auto') {
+            // Also detect description timestamps if user pasted the URL + description together into #wiz-urls
+            const inlineDescChapters = parseChaptersFromDescription(pasteInput, durationSec, { minChapters: 2 });
+            if (inlineDescChapters.length > 0) {
+              pastedParsed = inlineDescChapters;
+              usedDescriptionText = pasteInput;
+            }
+          }
+
+          // If creator timestamps extend past the default/entered duration, grow duration to fit
+          if (pastedParsed.length > 0) {
+            const lastEnd = pastedParsed[pastedParsed.length - 1].endSec;
+            if (lastEnd > durationSec) {
+              durationSec = lastEnd;
+            }
+          }
+
+          if (videoLinks.length === 1 && chapterMode === 'description' && rawChapters.trim() && pastedParsed.length === 0) {
+            toast('No timestamps recognized in the description box — using fallback chunks.', 'info');
           }
 
           const chapters =
@@ -168,7 +189,7 @@ export const CourseWizardModal: React.FC = () => {
             durationSec,
             startSec: link.startSec,
             chapters,
-            rawChapterText: videoLinks.length === 1 && chapterMode === 'description' ? rawChapters : '',
+            rawChapterText: usedDescriptionText,
           });
         }
       }
@@ -196,10 +217,23 @@ export const CourseWizardModal: React.FC = () => {
     setDrafts((prev) =>
       prev.map((d) => {
         if (d.key !== key) return d;
-        const chapters = d.rawChapterText.trim()
-          ? parseChaptersFromDescription(d.rawChapterText, durationSec)
-          : buildAutoChunks(durationSec, settings.autoChunkMinutes);
-        return { ...d, durationSec, chapters };
+        // Preserve creator/transcript/manual chapters — only regenerate equal auto-chunks!
+        if (d.rawChapterText.trim()) {
+          const reparsed = parseChaptersFromDescription(d.rawChapterText, durationSec);
+          if (reparsed.length > 0) {
+            return { ...d, durationSec: Math.max(durationSec, reparsed[reparsed.length - 1].endSec), chapters: reparsed };
+          }
+        }
+        const hasRealChapters = d.chapters.some((c) => !c.isAutoChunk);
+        if (hasRealChapters) {
+          const nextChapters = d.chapters.map((c, idx) =>
+            idx === d.chapters.length - 1 && durationSec > c.startSec
+              ? { ...c, endSec: durationSec }
+              : c
+          );
+          return { ...d, durationSec, chapters: nextChapters };
+        }
+        return { ...d, durationSec, chapters: buildAutoChunks(durationSec, settings.autoChunkMinutes) };
       })
     );
   };

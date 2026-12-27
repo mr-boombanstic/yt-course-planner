@@ -109,45 +109,194 @@ export interface RawChapterLine {
   startSec: number;
 }
 
+export interface ParseChaptersOptions {
+  /** Minimum number of valid timestamp entries required (use 2 for noisy full descriptions). Default: 1 */
+  minChapters?: number;
+}
+
+const TIMESTAMP_CORE = '\\d{1,2}:[0-5]\\d(?::[0-5]\\d)?';
+const LEADING_NOISE_RE = /^(?:(?:[-*•·▪▸►▶➤➜→⇒✓✔⏱⏳🕒🕐📌📍🔖🎯🔥💡🚀⚡]+|\uFE0F|\u200D)+|\d{1,3}[.)]\s+|(?:chapter|section|part|topic|lesson|lecture)\s*\d*\s*[:\-–—.]\s*|\s+)+/iu;
+const SEPARATOR_CHARS = '[-–—:|•·~/>=]+';
+
+function normalizeDescriptionText(text: string): string {
+  return text
+    .replace(/\r\n/g, '\n')
+    // Replace non-breaking / narrow spaces and strip zero-width chars common in YouTube copies
+    .replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, ' ')
+    .replace(/[\u200B-\u200D\uFEFF]/g, '');
+}
+
+function cleanChapterTitle(raw: string): string {
+  return raw
+    .replace(new RegExp(`^\\s*${SEPARATOR_CHARS}\\s*`), '')
+    .replace(/^[-=>\s]+/, '')
+    .replace(new RegExp(`\\s*${SEPARATOR_CHARS}\\s*$`), '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function isUrlOrClockTime(line: string, matchStart: number, matchEnd: number): boolean {
+  const after = line.slice(matchEnd);
+  // Ignore "10:00 am" / "5:30 PM" / "12:00pm IST"
+  if (/^\s*(?:a\.?m\.?|p\.?m\.?)\b/i.test(after)) return true;
+  // Ignore timestamps embedded inside URLs like "https://...12:34..."
+  const before = line.slice(0, matchStart);
+  if (/https?:\/\/\S*$/i.test(before)) return true;
+  return false;
+}
+
 /**
- * Parses pasted YouTube description timestamps into ordered Chapter objects.
- * Supports formats like:
+ * Parses pasted or API-fetched YouTube description timestamps into ordered Chapter objects.
+ * Supports:
  *   00:00 Intro
  *   1:05:20 - Advanced Hooks
- *   (04:15) State Management
- *   Core Concept 12:30
+ *   (04:15) State Management  /  [04:15] State Management
+ *   • 00:00 Intro  /  1. 00:00 Intro  /  ⏱️ 00:00 Intro
+ *   00:00 - 05:30 Intro (range format)
+ *   Chapter 1: 00:00 Intro  /  00:00 -> Intro  /  00:00 / Intro
+ *   Core Concept - 12:30 (trailing timestamp)
+ *   Collapsed single-line: "00:00 Intro 05:30 Setup 12:40 Functions"
  */
-export function parseChaptersFromDescription(text: string, totalDurationSec?: number): Chapter[] {
-  const lines = text.split(/\r?\n/);
+export function parseChaptersFromDescription(
+  text: string,
+  totalDurationSec?: number,
+  options: ParseChaptersOptions = {}
+): Chapter[] {
+  const minChapters = options.minChapters ?? 1;
+  const normalized = normalizeDescriptionText(text);
+  const lines = normalized.split('\n');
   const found: RawChapterLine[] = [];
 
+  const leadingRangeRe = new RegExp(
+    `^[\\[(]?(${TIMESTAMP_CORE})[\\])]?\\s*(?:[-–—~]|\\bto\\b)\\s*[\\[(]?(${TIMESTAMP_CORE})[\\])]?\\s*(?:${SEPARATOR_CHARS}|[-=>]+)?\\s*(.+)$`,
+    'i'
+  );
+  const leadingRe = new RegExp(
+    `^[\\[(]?(${TIMESTAMP_CORE})[\\])]?\\s*(?:${SEPARATOR_CHARS}|[-=>]+)?\\s*(.+)$`
+  );
+  const trailingRangeRe = new RegExp(
+    `^(.+?)\\s*(?:${SEPARATOR_CHARS}|[-=>]+)?\\s*[\\[(]?(${TIMESTAMP_CORE})[\\])]?\\s*(?:[-–—~]|\\bto\\b)\\s*[\\[(]?${TIMESTAMP_CORE}[\\])]?$`,
+    'i'
+  );
+  const trailingRe = new RegExp(
+    `^(.+?)\\s*(?:${SEPARATOR_CHARS}|[-=>]+)?\\s*[\\[(]?(${TIMESTAMP_CORE})[\\])]?$`
+  );
+  const inlineTokenRe = new RegExp(
+    `(?:^|\\s)[\\[(]?(${TIMESTAMP_CORE})[\\])]?(?=\\s|$)`,
+    'g'
+  );
+
   for (const rawLine of lines) {
-    const line = rawLine.trim();
-    if (!line) continue;
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
 
-    // Leading timestamp: "0:00 Title", "[01:23] - Title", "(1:02:03) Title"
-    const leadMatch = line.match(/^[\[(]?(\d{1,2}:\d{2}(?::\d{2})?)[\])]?\s*[-–—:|•]?\s*(.+)$/);
-    if (leadMatch) {
-      const startSec = parseTimestampToSec(leadMatch[1]);
-      const title = leadMatch[2].replace(/^[-–—:|•\s]+/, '').trim();
-      if (startSec !== null && title) {
-        found.push({ startSec, title });
-        continue;
+    // Skip pure URL lines
+    if (/^https?:\/\/\S+$/i.test(trimmed)) continue;
+
+    // Strip leading bullets, emojis, numbering, and "Chapter 1:" labels
+    const stripped = trimmed.replace(LEADING_NOISE_RE, '').trim();
+    const candidates = stripped && stripped !== trimmed ? [stripped, trimmed] : [trimmed];
+
+    let matchedLine = false;
+
+    for (const line of candidates) {
+      // 1. Multiple inline timestamps collapsed onto one line (e.g., "00:00 Intro 05:30 Setup 12:40 Demo")
+      inlineTokenRe.lastIndex = 0;
+      const inlineHits: Array<{ startSec: number; start: number; end: number }> = [];
+      let m: RegExpExecArray | null;
+      while ((m = inlineTokenRe.exec(line)) !== null) {
+        const tsText = m[1];
+        const tsStart = m.index + m[0].indexOf(tsText);
+        const tsEnd = tsStart + tsText.length;
+        if (isUrlOrClockTime(line, tsStart, tsEnd)) continue;
+        const sec = parseTimestampToSec(tsText);
+        if (sec !== null) inlineHits.push({ startSec: sec, start: m.index, end: m.index + m[0].length });
+      }
+      if (inlineHits.length >= 2) {
+        // Avoid mis-parsing a single "00:00 - 05:30 Title" range as 2 separate chapters
+        const betweenFirstTwo = line.slice(inlineHits[0].end, inlineHits[1].start).trim();
+        const isSingleRange =
+          inlineHits.length === 2 && /^(?:[-–—~]|to)$/i.test(betweenFirstTwo);
+        if (!isSingleRange) {
+          let added = 0;
+          for (let i = 0; i < inlineHits.length; i++) {
+            const titleSlice = line.slice(inlineHits[i].end, inlineHits[i + 1]?.start ?? line.length);
+            const title = cleanChapterTitle(titleSlice);
+            if (title) {
+              found.push({ startSec: inlineHits[i].startSec, title });
+              added++;
+            }
+          }
+          if (added > 0) {
+            matchedLine = true;
+            break;
+          }
+        }
+      }
+
+      // 2. Leading range: "00:00 - 05:30 Intro"
+      const leadRange = line.match(leadingRangeRe);
+      if (leadRange) {
+        const startSec = parseTimestampToSec(leadRange[1]);
+        const title = cleanChapterTitle(leadRange[3]);
+        if (startSec !== null && title && !isUrlOrClockTime(line, 0, leadRange[1].length)) {
+          found.push({ startSec, title });
+          matchedLine = true;
+          break;
+        }
+      }
+
+      // 3. Leading timestamp: "0:00 Title", "[01:23] - Title", "(1:02:03) Title", "0:00 -> Title"
+      const leadMatch = line.match(leadingRe);
+      if (leadMatch) {
+        const startSec = parseTimestampToSec(leadMatch[1]);
+        const tsIdx = line.indexOf(leadMatch[1]);
+        const title = cleanChapterTitle(leadMatch[2]);
+        if (
+          startSec !== null &&
+          title &&
+          !/^https?:\/\/\S+$/i.test(title) &&
+          !isUrlOrClockTime(line, tsIdx, tsIdx + leadMatch[1].length)
+        ) {
+          found.push({ startSec, title });
+          matchedLine = true;
+          break;
+        }
+      }
+
+      // 4. Trailing range: "Intro 00:00 - 05:30"
+      const trailRange = line.match(trailingRangeRe);
+      if (trailRange) {
+        const startSec = parseTimestampToSec(trailRange[2]);
+        const title = cleanChapterTitle(trailRange[1]);
+        if (startSec !== null && title && !/^\d+$/.test(title)) {
+          found.push({ startSec, title });
+          matchedLine = true;
+          break;
+        }
+      }
+
+      // 5. Trailing timestamp: "Intro - 00:00" or "Intro 01:23:45"
+      const trailMatch = line.match(trailingRe);
+      if (trailMatch) {
+        const tsIdx = line.lastIndexOf(trailMatch[2]);
+        const startSec = parseTimestampToSec(trailMatch[2]);
+        const title = cleanChapterTitle(trailMatch[1]);
+        if (
+          startSec !== null &&
+          title &&
+          !/^\d+$/.test(title) &&
+          !isUrlOrClockTime(line, tsIdx, tsIdx + trailMatch[2].length)
+        ) {
+          found.push({ startSec, title });
+          matchedLine = true;
+          break;
+        }
       }
     }
 
-    // Trailing timestamp: "Intro - 00:00" or "Intro 01:23:45"
-    const trailMatch = line.match(/^(.+?)\s*[-–—:|•]?\s*[\[(]?(\d{1,2}:\d{2}(?::\d{2})?)[\])]?$/);
-    if (trailMatch) {
-      const startSec = parseTimestampToSec(trailMatch[2]);
-      const title = trailMatch[1].replace(/[-–—:|•\s]+$/, '').trim();
-      if (startSec !== null && title && !/^\d+$/.test(title)) {
-        found.push({ startSec, title });
-      }
-    }
+    if (matchedLine) continue;
   }
-
-  if (found.length === 0) return [];
 
   // Deduplicate by startSec & sort
   const byStart = new Map<number, string>();
@@ -159,6 +308,8 @@ export function parseChaptersFromDescription(text: string, totalDurationSec?: nu
   const sorted = Array.from(byStart.entries())
     .sort((a, b) => a[0] - b[0])
     .map(([startSec, title]) => ({ startSec, title }));
+
+  if (sorted.length < minChapters) return [];
 
   const fallbackTotal =
     totalDurationSec && totalDurationSec > sorted[sorted.length - 1].startSec
@@ -305,7 +456,7 @@ export async function fetchVideosViaApi(
     for (const item of json.items ?? []) {
       const durationSec = parseIsoDuration(item.contentDetails.duration) || 1200;
       const description = item.snippet.description ?? '';
-      const parsedChapters = parseChaptersFromDescription(description, durationSec);
+      const parsedChapters = parseChaptersFromDescription(description, durationSec, { minChapters: 2 });
       results.push({
         youtubeId: item.id,
         title: item.snippet.title,

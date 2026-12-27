@@ -49,6 +49,40 @@ describe('YouTube URL & Timestamp Parsing', () => {
     expect(chapters[2].endSec).toBe(4200);
   });
 
+  it('parses real-world YouTube description formats with bullets, emojis, ranges, numbering, and noise', () => {
+    const messyDesc = `
+      Subscribe here: https://www.youtube.com/@example
+      Join live Q&A at 10:00 am IST every Sunday!
+      ⏱️ 00:00 - 05:30 Welcome & Setup
+      • 05:30 -> Variables & Types
+      1. 12:40 JavaScript Functions
+      Chapter 2: 30:15 Arrays & Map/Filter
+      Project Build 1:02:10
+      Final Wrap-up - 1:15:00 to 1:20:00
+    `;
+    const chapters = parseChaptersFromDescription(messyDesc, 4800, { minChapters: 2 });
+    expect(chapters.map((c) => c.startSec)).toEqual([0, 330, 760, 1815, 3730, 4500]);
+    expect(chapters[0].title).toBe('Welcome & Setup');
+    expect(chapters[1].title).toBe('Variables & Types');
+    expect(chapters[2].title).toBe('JavaScript Functions');
+    expect(chapters[3].title).toBe('Arrays & Map/Filter');
+    expect(chapters[4].title).toBe('Project Build');
+    expect(chapters[5].title).toBe('Final Wrap-up');
+    expect(chapters.every((c) => c.source === 'creator' && !c.isAutoChunk)).toBe(true);
+  });
+
+  it('parses collapsed single-line timestamps and ignores single stray clock times with minChapters', () => {
+    const collapsed = '00:00 Intro 05:30 Setup 12:40 Functions 24:00 Wrap Up';
+    const chapters = parseChaptersFromDescription(collapsed, 1800);
+    expect(chapters).toHaveLength(4);
+    expect(chapters[2].startSec).toBe(760);
+    expect(chapters[2].title).toBe('Functions');
+
+    const stray = 'Live stream starts at 10:00 am sharp!';
+    expect(parseChaptersFromDescription(stray, 1800, { minChapters: 2 })).toHaveLength(0);
+    expect(parseChaptersFromDescription(stray, 1800)).toHaveLength(0);
+  });
+
   it('auto-chunks long videos into bite-sized segments', () => {
     const chunks = buildAutoChunks(3600, 12);
     expect(chunks.length).toBe(5);

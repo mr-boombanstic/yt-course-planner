@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Loader2, Plus, Sparkles, Trash2, X } from 'lucide-react';
 import { ChapterMode, ChapterSourceEditor } from './ChapterSourceEditor';
-import { parseTimestampToSec, uid } from '../lib/format';
+import { formatTimestamp, parseTimestampToSec, uid } from '../lib/format';
 import { segmentTranscriptToTopics } from '../lib/transcript';
 import {
   buildAutoChunks,
@@ -34,7 +34,7 @@ export const AddVideoModal: React.FC<Props> = ({ open, courseId, moduleId, editi
   const [chapterText, setChapterText] = useState(
     editingVideo?.chapters && editingVideo.chapters.some((c) => !c.isAutoChunk)
       ? editingVideo.chapters
-          .map((c) => `${Math.floor(c.startSec / 60)}:${String(c.startSec % 60).padStart(2, '0')} ${c.title}`)
+          .map((c) => `${formatTimestamp(c.startSec)} ${c.title}`)
           .join('\n')
       : ''
   );
@@ -79,7 +79,7 @@ export const AddVideoModal: React.FC<Props> = ({ open, courseId, moduleId, editi
             setChapterMode('description');
             setChapterText(
               item.chapters
-                .map((c) => `${Math.floor(c.startSec / 60)}:${String(c.startSec % 60).padStart(2, '0')} ${c.title}`)
+                .map((c) => `${formatTimestamp(c.startSec)} ${c.title}`)
                 .join('\n')
             );
           }
@@ -137,11 +137,16 @@ export const AddVideoModal: React.FC<Props> = ({ open, courseId, moduleId, editi
         finalDurationSec = analysis.detectedDurationSec;
       }
       if (chapters.length === 0) {
+        toast('No transcript timestamps found — using fallback chunks.', 'info');
         chapters = buildAutoChunks(finalDurationSec, settings.autoChunkMinutes);
       }
     } else if (chapterMode === 'description' && chapterText.trim()) {
       chapters = parseChaptersFromDescription(chapterText, finalDurationSec);
-      if (chapters.length === 0) {
+      if (chapters.length > 0) {
+        const lastEnd = chapters[chapters.length - 1].endSec;
+        if (lastEnd > finalDurationSec) finalDurationSec = lastEnd;
+      } else {
+        toast('No timestamps recognized in the description — using fallback chunks.', 'info');
         chapters = buildAutoChunks(finalDurationSec, settings.autoChunkMinutes);
       }
     } else if (
