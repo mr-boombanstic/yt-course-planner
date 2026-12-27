@@ -1,8 +1,18 @@
-import React, { useMemo, useState } from 'react';
-import { FileText, ListOrdered, Scissors, Sparkles } from 'lucide-react';
+import React, { useMemo, useRef, useState } from 'react';
+import {
+  Download,
+  FileText,
+  ListOrdered,
+  Loader2,
+  Scissors,
+  Sparkles,
+  Upload,
+  X,
+} from 'lucide-react';
 import { getChapterSourceBadge } from '../lib/chapters';
 import { formatDuration, formatTimestamp } from '../lib/format';
 import { segmentTranscriptToTopics } from '../lib/transcript';
+import { normalizeUploadedTranscript } from '../lib/transcriptFetcher';
 import { buildAutoChunks, parseChaptersFromDescription } from '../lib/youtube';
 import { Chapter } from '../types/models';
 
@@ -19,7 +29,18 @@ interface Props {
   onModeChange: (mode: ChapterMode) => void;
   sensitivity: number;
   onSensitivityChange: (val: number) => void;
+  onFetchDescription?: () => void;
+  onFetchTranscript?: () => void;
+  fetchingSource?: 'description' | 'transcript' | null;
+  fetchDisabled?: boolean;
+  onTranscriptFileLoaded?: (info: { filename: string; format: string; cueCount: number }) => void;
   onChaptersPreview?: (chapters: Chapter[], inferredDurationSec?: number) => void;
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 export const ChapterSourceEditor: React.FC<Props> = ({
@@ -33,13 +54,32 @@ export const ChapterSourceEditor: React.FC<Props> = ({
   onModeChange,
   sensitivity,
   onSensitivityChange,
+  onFetchDescription,
+  onFetchTranscript,
+  fetchingSource = null,
+  fetchDisabled = false,
+  onTranscriptFileLoaded,
 }) => {
   const [showAllPreview, setShowAllPreview] = useState(false);
+  const [uploadedFile, setUploadedFile] = useState<{
+    name: string;
+    size: number;
+    format: string;
+  } | null>(null);
+  const [dragOver, setDragOver] = useState(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   const preview = useMemo(() => {
     if (mode === 'description' && descriptionText.trim()) {
       const chs = parseChaptersFromDescription(descriptionText, durationSec);
-      return { chapters: chs, note: `${chs.length} creator timestamp chapter(s) detected` };
+      return {
+        chapters: chs,
+        note:
+          chs.length > 0
+            ? `${chs.length} creator timestamp chapter(s) detected`
+            : 'No timestamps detected in description yet — paste lines like "0:00 Intro" or try Transcript mode.',
+      };
     }
     if (mode === 'transcript' && transcriptText.trim()) {
       const res = segmentTranscriptToTopics(transcriptText, {
@@ -48,7 +88,10 @@ export const ChapterSourceEditor: React.FC<Props> = ({
       });
       return {
         chapters: res.chapters,
-        note: `Analyzed ${res.cueCount} transcript lines → ${res.chapters.length} topic(s) detected`,
+        note:
+          res.cueCount > 0
+            ? `Analyzed ${res.cueCount} transcript lines → ${res.chapters.length} topic(s) detected`
+            : 'No timestamped lines found in transcript — upload .srt / .vtt / .sbv / .json3 or paste YouTube "Show transcript" text.',
       };
     }
     const auto = buildAutoChunks(durationSec, autoChunkMinutes);
@@ -57,6 +100,40 @@ export const ChapterSourceEditor: React.FC<Props> = ({
       note: `Fallback: ${auto.length} equal-time focus chunk(s) (~${autoChunkMinutes}m each). You can split/merge anytime in Watch Studio.`,
     };
   }, [mode, descriptionText, transcriptText, durationSec, autoChunkMinutes, sensitivity]);
+
+  const handleFile = async (file: File) => {
+    setUploadError(null);
+    if (file.size > 15 * 1024 * 1024) {
+      setUploadError('Transcript file is larger than 15 MB. Please upload a smaller caption file.');
+      return;
+    }
+    try {
+      const raw = await file.text();
+      if (!raw.trim()) {
+        setUploadError('The selected file is empty.');
+        return;
+      }
+      const normalized = normalizeUploadedTranscript(raw, file.name);
+      onTranscriptTextChange(normalized.text);
+      onModeChange('transcript');
+      setUploadedFile({
+        name: file.name,
+        size: file.size,
+        format: normalized.detectedFormat.toUpperCase(),
+      });
+      const res = segmentTranscriptToTopics(normalized.text, {
+        totalDurationSec: durationSec,
+        sensitivity,
+      });
+      onTranscriptFileLoaded?.({
+        filename: file.name,
+        format: normalized.detectedFormat.toUpperCase(),
+        cueCount: res.cueCount,
+      });
+    } catch {
+      setUploadError('Could not read the selected transcript file.');
+    }
+  };
 
   const visiblePreview = showAllPreview ? preview.chapters : preview.chapters.slice(0, 6);
 
@@ -94,9 +171,27 @@ export const ChapterSourceEditor: React.FC<Props> = ({
 
       {mode === 'description' && (
         <div className="field">
-          <label className="field-label" htmlFor="ch-desc-input">
-            Paste creator timestamps from YouTube description (most accurate)
-          </label>
+          <div className="flex-between flex-wrap" style={{ gap: 6 }}>
+            <label className="field-label" htmlFor="ch-desc-input">
+              YouTube description or timestamps (most accurate)
+            </label>
+            {onFetchDescription && (
+              <button
+                id="fetch-description-btn"
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={onFetchDescription}
+                disabled={fetchDisabled || fetchingSource !== null}
+              >
+                {fetchingSource === 'description' ? (
+                  <Loader2 size={13} className="spin" />
+                ) : (
+                  <Download size={13} />
+                )}
+                {fetchingSource === 'description' ? 'Fetching...' : 'Fetch description'}
+              </button>
+            )}
+          </div>
           <textarea
             id="ch-desc-input"
             className="textarea mono"
@@ -106,7 +201,7 @@ export const ChapterSourceEditor: React.FC<Props> = ({
             onChange={(e) => onDescriptionTextChange(e.target.value)}
           />
           <span className="field-hint">
-            Supports <code>0:00 Title</code>, <code>[12:30] - Title</code>, <code>1:05:20 Title</code>, and trailing timestamps.
+            Paste the full description or click <strong>Fetch description</strong> (uses <code>yt-dlp</code> / native HTTP on Desktop &amp; Android, or YouTube API / local helper on Web).
           </span>
         </div>
       )}
@@ -114,17 +209,118 @@ export const ChapterSourceEditor: React.FC<Props> = ({
       {mode === 'transcript' && (
         <div className="stack-sm">
           <div className="field">
-            <label className="field-label" htmlFor="ch-transcript-input">
-              Paste YouTube “Show transcript” text, SRT, or VTT (pure code — offline, zero AI)
-            </label>
-            <textarea
-              id="ch-transcript-input"
-              className="textarea mono"
-              style={{ minHeight: 112 }}
-              placeholder={'0:00\nWelcome! Today we learn JavaScript functions...\n0:32\nParameters let you pass values into a function...\n18:05\nNow let\'s move on to array methods like map and filter...'}
-              value={transcriptText}
-              onChange={(e) => onTranscriptTextChange(e.target.value)}
-            />
+            <div className="flex-between flex-wrap" style={{ gap: 6 }}>
+              <label className="field-label" htmlFor="ch-transcript-input">
+                Paste or upload transcript (offline, zero AI)
+              </label>
+              <div className="flex-row flex-wrap" style={{ gap: 6 }}>
+                <button
+                  id="upload-transcript-btn"
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => fileInputRef.current?.click()}
+                >
+                  <Upload size={13} /> Upload file
+                </button>
+                {onFetchTranscript && (
+                  <button
+                    id="fetch-transcript-btn"
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={onFetchTranscript}
+                    disabled={fetchDisabled || fetchingSource !== null}
+                  >
+                    {fetchingSource === 'transcript' ? (
+                      <Loader2 size={13} className="spin" />
+                    ) : (
+                      <Download size={13} />
+                    )}
+                    {fetchingSource === 'transcript' ? 'Fetching...' : 'Fetch transcript'}
+                  </button>
+                )}
+                <input
+                  ref={fileInputRef}
+                  id="transcript-file-input"
+                  type="file"
+                  accept=".txt,.srt,.vtt,.sbv,.json,.json3,.xml,text/plain,text/vtt,application/json,application/xml,text/xml"
+                  className="sr-only"
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    if (file) await handleFile(file);
+                    e.target.value = '';
+                  }}
+                />
+              </div>
+            </div>
+
+            {uploadedFile && (
+              <div
+                className="flex-between"
+                style={{
+                  padding: '6px 10px',
+                  borderRadius: 8,
+                  background: 'var(--teal-soft)',
+                  border: '1px solid rgba(45, 212, 191, 0.3)',
+                  fontSize: 12.5,
+                }}
+              >
+                <span className="truncate" style={{ minWidth: 0 }}>
+                  <strong>{uploadedFile.name}</strong> · {uploadedFile.format} · {formatBytes(uploadedFile.size)}
+                </span>
+                <button
+                  type="button"
+                  className="btn-icon"
+                  style={{ minWidth: 26, minHeight: 26, padding: 3 }}
+                  aria-label="Clear uploaded transcript"
+                  onClick={() => {
+                    setUploadedFile(null);
+                    onTranscriptTextChange('');
+                  }}
+                >
+                  <X size={13} />
+                </button>
+              </div>
+            )}
+
+            {uploadError && (
+              <span className="field-hint" style={{ color: 'var(--danger)' }}>
+                {uploadError}
+              </span>
+            )}
+
+            <div
+              onDragOver={(e) => {
+                e.preventDefault();
+                setDragOver(true);
+              }}
+              onDragLeave={() => setDragOver(false)}
+              onDrop={async (e) => {
+                e.preventDefault();
+                setDragOver(false);
+                const file = e.dataTransfer.files?.[0];
+                if (file) await handleFile(file);
+              }}
+              style={{
+                borderRadius: 10,
+                outline: dragOver ? '2px dashed var(--teal)' : 'none',
+                outlineOffset: 2,
+              }}
+            >
+              <textarea
+                id="ch-transcript-input"
+                className="textarea mono"
+                style={{ minHeight: 112 }}
+                placeholder={'Drop a .srt / .vtt / .sbv / .json3 / .xml / .txt file here, upload one above, or paste:\n0:00\nWelcome! Today we learn JavaScript functions...'}
+                value={transcriptText}
+                onChange={(e) => {
+                  onTranscriptTextChange(e.target.value);
+                  if (uploadedFile && !e.target.value.trim()) setUploadedFile(null);
+                }}
+              />
+            </div>
+            <span className="field-hint">
+              Supports YouTube “Show transcript” copy-paste, <code>.txt</code>, <code>.srt</code>, <code>.vtt</code>, <code>.sbv</code>, <code>.json3</code>, and <code>.xml</code> files.
+            </span>
           </div>
 
           <div className="field">

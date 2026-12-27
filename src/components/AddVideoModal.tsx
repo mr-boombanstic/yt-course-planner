@@ -55,7 +55,8 @@ export const AddVideoModal: React.FC<Props> = ({ open, courseId, moduleId, editi
   const [resources, setResources] = useState<ResourceLink[]>(editingVideo?.resources ?? []);
   const [resLabel, setResLabel] = useState('');
   const [resUrl, setResUrl] = useState('');
-  const [fetching, setFetching] = useState(false);
+  const [fetchingSource, setFetchingSource] = useState<'description' | 'transcript' | 'all' | null>(null);
+  const fetching = fetchingSource !== null;
 
   const computedDurationSec = useMemo(() => {
     const durParsed = durationInput.includes(':')
@@ -66,13 +67,13 @@ export const AddVideoModal: React.FC<Props> = ({ open, courseId, moduleId, editi
 
   if (!open) return null;
 
-  const handleFetchDetails = async () => {
+  const handleFetchDetails = async (focus: 'description' | 'transcript' | 'all' = 'all') => {
     const parsed = parseYouTubeUrl(urlInput);
     if (!parsed?.youtubeId) {
       toast('Enter a valid YouTube video URL first.', 'error');
       return;
     }
-    setFetching(true);
+    setFetchingSource(focus);
     try {
       const canUseIntel =
         getActivePlatformLabel() !== 'web' || Boolean(settings.transcriptHelperUrl.trim());
@@ -90,7 +91,7 @@ export const AddVideoModal: React.FC<Props> = ({ open, courseId, moduleId, editi
           let foundCreatorChapters = false;
           if (intel.chapters.length > 0) {
             setChapterText(formatChaptersAsDescriptionText(intel.chapters));
-            setChapterMode('description');
+            if (focus !== 'transcript') setChapterMode('description');
             foundCreatorChapters = true;
           } else if (intel.description) {
             const descChapters = parseChaptersFromDescription(intel.description, intel.durationSec, {
@@ -100,35 +101,39 @@ export const AddVideoModal: React.FC<Props> = ({ open, courseId, moduleId, editi
               setChapterText(
                 descChapters.map((c) => `${formatTimestamp(c.startSec)} ${c.title}`).join('\n')
               );
-              setChapterMode('description');
+              if (focus !== 'transcript') setChapterMode('description');
               foundCreatorChapters = true;
+            } else if (focus === 'description' || focus === 'all') {
+              setChapterText(intel.description);
+              if (focus === 'description') setChapterMode('description');
             }
           }
 
           if (intel.transcript?.trim()) {
             setTranscriptText(intel.transcript);
-            if (!foundCreatorChapters) {
+            if (focus === 'transcript' || (!foundCreatorChapters && focus === 'all')) {
               setChapterMode('transcript');
             }
           }
 
           const parts = [`Fetched via ${intel.source}`];
           if (foundCreatorChapters) parts.push('chapters ready');
+          else if (intel.description) parts.push('description loaded (no chapter timestamps found)');
           if (intel.transcript?.trim()) parts.push('transcript loaded');
           toast(parts.join(' • '), 'success');
-          if (intel.warning && !intel.transcript?.trim()) {
+          if (intel.warning && !intel.transcript?.trim() && focus !== 'description') {
             toast(intel.warning, 'info');
           }
           return;
         } catch (err) {
           toast(
-            err instanceof Error ? err.message : 'Auto-transcript fetch failed — trying fallback.',
+            err instanceof Error ? err.message : 'Auto-fetch failed — trying fallback.',
             'info'
           );
         }
       }
 
-      if (settings.youtubeApiKey.trim()) {
+      if (settings.youtubeApiKey.trim() && focus !== 'transcript') {
         const items = await fetchVideosViaApi([parsed.youtubeId], settings.youtubeApiKey, settings.autoChunkMinutes);
         const item = items[0];
         if (item) {
@@ -141,22 +146,45 @@ export const AddVideoModal: React.FC<Props> = ({ open, courseId, moduleId, editi
                 .map((c) => `${formatTimestamp(c.startSec)} ${c.title}`)
                 .join('\n')
             );
+            toast('Fetched description chapters from YouTube API', 'success');
+          } else if (item.description) {
+            setChapterMode('description');
+            setChapterText(item.description);
+            toast('Fetched full description from YouTube API (no timestamps detected)', 'info');
+          } else {
+            toast('Fetched metadata from YouTube API', 'success');
           }
-          toast('Fetched metadata from YouTube API', 'success');
           return;
         }
       }
+
+      if (focus === 'transcript' && getActivePlatformLabel() === 'web' && !settings.transcriptHelperUrl.trim()) {
+        toast(
+          'On the Web, upload a transcript file, paste it, or configure the local yt-dlp helper in Settings.',
+          'info'
+        );
+        return;
+      }
+
+      if (focus === 'description' && getActivePlatformLabel() === 'web' && !settings.transcriptHelperUrl.trim()) {
+        toast(
+          'On the Web, paste the description manually, add a YouTube API key in Settings, or configure the local yt-dlp helper.',
+          'info'
+        );
+        return;
+      }
+
       const oembed = await fetchOEmbedMetadata(parsed.youtubeId);
       if (oembed?.title) {
         setTitle(oembed.title);
-        toast('Fetched title via oEmbed. Paste description or transcript below (or use Desktop/Android app for auto-fetch).', 'success');
+        toast('Fetched title via oEmbed. Paste description/transcript or upload a transcript file below.', 'success');
       } else {
         toast('Could not auto-fetch title (offline or blocked). You can enter it manually.', 'info');
       }
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Metadata fetch failed.', 'error');
     } finally {
-      setFetching(false);
+      setFetchingSource(null);
     }
   };
 
@@ -279,7 +307,7 @@ export const AddVideoModal: React.FC<Props> = ({ open, courseId, moduleId, editi
                 <button
                   type="button"
                   className="btn btn-secondary"
-                  onClick={handleFetchDetails}
+                  onClick={() => handleFetchDetails('all')}
                   disabled={fetching}
                 >
                   {fetching ? <Loader2 size={14} className="spin" /> : <Sparkles size={14} />}
@@ -344,6 +372,18 @@ export const AddVideoModal: React.FC<Props> = ({ open, courseId, moduleId, editi
                 onModeChange={setChapterMode}
                 sensitivity={sensitivity}
                 onSensitivityChange={setSensitivity}
+                onFetchDescription={() => handleFetchDetails('description')}
+                onFetchTranscript={() => handleFetchDetails('transcript')}
+                fetchingSource={fetchingSource === 'description' || fetchingSource === 'transcript' ? fetchingSource : null}
+                fetchDisabled={!urlInput.trim()}
+                onTranscriptFileLoaded={({ filename, format, cueCount }) =>
+                  toast(
+                    cueCount > 0
+                      ? `Loaded ${filename} (${format}, ${cueCount} cues)`
+                      : `Loaded ${filename} (${format}) — no timestamps detected`,
+                    cueCount > 0 ? 'success' : 'info'
+                  )
+                }
               />
             </div>
 

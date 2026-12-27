@@ -106,6 +106,31 @@ export function parseTranscriptText(raw: string): TranscriptCue[] {
       continue;
     }
 
+    // YouTube Studio SBV range line: "0:00:00.000,0:00:04.200"
+    const sbvMatch = line.match(
+      /^(\d{1,2}:\d{2}:\d{2})(?:\.\d{1,3})?\s*,\s*(\d{1,2}:\d{2}:\d{2})(?:\.\d{1,3})?$/
+    );
+    if (sbvMatch) {
+      const startSec = parseTimestampToSec(sbvMatch[1]);
+      const endSec = parseTimestampToSec(sbvMatch[2]);
+      const textParts: string[] = [];
+      i++;
+      while (i < lines.length) {
+        const next = lines[i].trim();
+        if (!next || /^\d{1,2}:\d{2}:\d{2}(?:\.\d{1,3})?\s*,\s*\d{1,2}:\d{2}:\d{2}/.test(next)) break;
+        textParts.push(next.replace(/<[^>]+>/g, ''));
+        i++;
+      }
+      if (startSec !== null && textParts.length > 0) {
+        cues.push({
+          startSec,
+          endSec: endSec !== null ? endSec : undefined,
+          text: textParts.join(' ').trim(),
+        });
+      }
+      continue;
+    }
+
     // Inline timestamp + text: "0:12 Welcome everyone" or "[01:02:03] Text"
     const inlineMatch = line.match(/^[\[(]?(\d{1,2}:\d{2}(?::\d{2})?)[\])]?\s*[-–—:|]?\s+(.+)$/);
     if (inlineMatch) {

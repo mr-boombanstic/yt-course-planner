@@ -201,6 +201,44 @@ export function parseYouTubeXmlToTranscript(xml: string): string {
   return lines.join('\n');
 }
 
+export interface NormalizedTranscriptFile {
+  text: string;
+  detectedFormat: 'json3' | 'xml' | 'vtt' | 'srt' | 'sbv' | 'txt';
+}
+
+/**
+ * Normalizes an uploaded transcript file (.txt, .srt, .vtt, .sbv, .json/.json3, .xml)
+ * into clean text accepted by `parseTranscriptText` / `segmentTranscriptToTopics`.
+ */
+export function normalizeUploadedTranscript(raw: string, filename = ''): NormalizedTranscriptFile {
+  const trimmed = raw.replace(/^\uFEFF/, '').trim();
+  const ext = filename.toLowerCase().split('.').pop() ?? '';
+
+  if (ext === 'json' || ext === 'json3' || (trimmed.startsWith('{') && trimmed.includes('"events"'))) {
+    const converted = parseYouTubeJson3ToTranscript(trimmed);
+    if (converted) return { text: converted, detectedFormat: 'json3' };
+  }
+
+  if (ext === 'xml' || (trimmed.startsWith('<') && /<text\b[^>]*start="/i.test(trimmed))) {
+    const converted = parseYouTubeXmlToTranscript(trimmed);
+    if (converted) return { text: converted, detectedFormat: 'xml' };
+  }
+
+  if (ext === 'vtt' || /^WEBVTT/i.test(trimmed)) {
+    return { text: trimmed, detectedFormat: 'vtt' };
+  }
+
+  if (ext === 'srt' || /^\d+\s*\r?\n\d{1,2}:\d{2}:\d{2}[,.]\d+\s*-->/m.test(trimmed)) {
+    return { text: trimmed, detectedFormat: 'srt' };
+  }
+
+  if (ext === 'sbv' || /^\d{1,2}:\d{2}:\d{2}\.\d+,\d{1,2}:\d{2}:\d{2}\.\d+/m.test(trimmed)) {
+    return { text: trimmed, detectedFormat: 'sbv' };
+  }
+
+  return { text: trimmed, detectedFormat: 'txt' };
+}
+
 async function fetchViaAndroidNative(videoId: string): Promise<FetchedYouTubeIntel> {
   const watchUrl = `https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}&hl=en`;
   const pageRes = await CapacitorHttp.get({

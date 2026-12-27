@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   extractPlayerResponseFromHtml,
   formatChaptersAsDescriptionText,
+  normalizeUploadedTranscript,
   parseYouTubeJson3ToTranscript,
   parseYouTubeXmlToTranscript,
   pickBestCaptionTrack,
@@ -41,6 +42,33 @@ describe('Transcript Fetcher Parsers', () => {
 
     const xml = `<transcript><text start="0.2" dur="2.0">Hello &amp; welcome</text><text start="62.9" dur="3.0">Functions &lt;intro&gt;</text></transcript>`;
     expect(parseYouTubeXmlToTranscript(xml)).toBe('0:00 Hello & welcome\n1:02 Functions <intro>');
+  });
+
+  it('normalizes uploaded JSON3, XML, VTT, SRT, SBV, and TXT files cleanly', () => {
+    const json3Raw = JSON.stringify({
+      events: [{ tStartMs: 5000, segs: [{ utf8: 'Intro' }] }],
+    });
+    expect(normalizeUploadedTranscript(json3Raw, 'video.json3')).toEqual({
+      text: '0:05 Intro',
+      detectedFormat: 'json3',
+    });
+
+    const xmlRaw = '<transcript><text start="10">Topic one</text></transcript>';
+    expect(normalizeUploadedTranscript(xmlRaw, 'caps.xml')).toEqual({
+      text: '0:10 Topic one',
+      detectedFormat: 'xml',
+    });
+
+    const sbvRaw = '0:00:00.000,0:00:05.000\nWelcome to SBV';
+    expect(normalizeUploadedTranscript(sbvRaw, 'captions.sbv').detectedFormat).toBe('sbv');
+
+    const vttRaw = 'WEBVTT\n\n00:00:00.000 --> 00:00:05.000\nHello';
+    expect(normalizeUploadedTranscript(vttRaw, 'captions.vtt').detectedFormat).toBe('vtt');
+
+    const srtRaw = '1\n00:00:00,000 --> 00:00:05,000\nHello SRT';
+    expect(normalizeUploadedTranscript(srtRaw, 'captions.srt').detectedFormat).toBe('srt');
+
+    expect(normalizeUploadedTranscript('0:00 Hello\n1:00 World', 'notes.txt').detectedFormat).toBe('txt');
   });
 
   it('formats structured chapters cleanly as description timestamp text', () => {

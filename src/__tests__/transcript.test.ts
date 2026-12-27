@@ -34,6 +34,21 @@ Components return UI elements.
     expect(cues[1].endSec).toBe(22);
   });
 
+  it('parses YouTube Studio SBV caption files cleanly', () => {
+    const sbv = `
+0:00:00.000,0:00:05.500
+Intro to JavaScript closures.
+
+0:01:02.250,0:01:08.000
+Closures capture lexical scope.
+    `.trim();
+    const cues = parseTranscriptText(sbv);
+    expect(cues).toHaveLength(2);
+    expect(cues[0].startSec).toBe(0);
+    expect(cues[1].startSec).toBe(62);
+    expect(cues[1].text).toContain('lexical scope');
+  });
+
   it('detects topic shift between JavaScript functions (0-18m) and Arrays (18m+)', () => {
     // Construct realistic 30-minute transcript with strong topic shift around 18:00 (1080s)
     const lines: string[] = [];

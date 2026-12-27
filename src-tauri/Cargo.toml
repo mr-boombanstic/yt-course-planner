@@ -1,6 +1,6 @@
 [package]
 name = "studytube"
-version = "1.0.2"
+version = "1.0.3"
 description = "StudyTube — Cross-platform YouTube Course Planner"
 edition = "2021"
 

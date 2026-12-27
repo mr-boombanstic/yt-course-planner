@@ -9,3 +9,5 @@ android/
 .env
 .env.*
 *.tsbuildinfo
+__pycache__/
+*.pyc

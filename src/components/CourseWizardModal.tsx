@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { ArrowLeft, ArrowRight, Check, Loader2, Sparkles, Trash2, X } from 'lucide-react';
 import { ChapterMode, ChapterSourceEditor } from './ChapterSourceEditor';
 import { getChapterSourceBadge } from '../lib/chapters';
-import { formatDuration, parseTimestampToSec } from '../lib/format';
+import { formatDuration, formatTimestamp, parseTimestampToSec } from '../lib/format';
 import { segmentTranscriptToTopics } from '../lib/transcript';
 import {
   fetchYouTubeIntel,
@@ -54,6 +54,7 @@ export const CourseWizardModal: React.FC = () => {
   const [defaultDurationMin, setDefaultDurationMin] = useState(45);
   const [drafts, setDrafts] = useState<DraftVideo[]>([]);
   const [loadingMeta, setLoadingMeta] = useState(false);
+  const [fetchingSource, setFetchingSource] = useState<'description' | 'transcript' | null>(null);
   const [creating, setCreating] = useState(false);
 
   if (!courseWizardOpen) return null;
@@ -72,7 +73,91 @@ export const CourseWizardModal: React.FC = () => {
     setChapterMode('description');
     setSensitivity(0.5);
     setDrafts([]);
+    setFetchingSource(null);
     setCourseWizardOpen(false);
+  };
+
+  const handleFetchFromWizardUrl = async (focus: 'description' | 'transcript') => {
+    const links = extractYouTubeUrlsFromText(pasteInput).filter((l) => Boolean(l.youtubeId));
+    if (links.length === 0) {
+      toast('Paste a YouTube video URL in the box above first.', 'error');
+      return;
+    }
+    const vid = links[0].youtubeId!;
+    setFetchingSource(focus);
+    try {
+      const canUseIntel =
+        getActivePlatformLabel() !== 'web' || Boolean(settings.transcriptHelperUrl.trim());
+
+      if (canUseIntel) {
+        try {
+          const intel = await fetchYouTubeIntel(vid, {
+            helperUrl: settings.transcriptHelperUrl,
+          });
+          if (intel.durationSec && intel.durationSec > 0) {
+            setDefaultDurationMin(Math.max(1, Math.round(intel.durationSec / 60)));
+          }
+          if (focus === 'description') {
+            if (intel.chapters.length > 0) {
+              setRawChapters(formatChaptersAsDescriptionText(intel.chapters));
+              setChapterMode('description');
+              toast(`Fetched ${intel.chapters.length} creator chapters via ${intel.source}`, 'success');
+            } else if (intel.description) {
+              const parsed = parseChaptersFromDescription(intel.description, intel.durationSec, {
+                minChapters: 2,
+              });
+              if (parsed.length > 0) {
+                setRawChapters(parsed.map((c) => `${formatTimestamp(c.startSec)} ${c.title}`).join('\n'));
+                toast(`Extracted ${parsed.length} timestamps from description via ${intel.source}`, 'success');
+              } else {
+                setRawChapters(intel.description);
+                toast('Fetched description (no chapter timestamps found). Try Transcript mode!', 'info');
+              }
+              setChapterMode('description');
+            } else {
+              toast('No description returned for this video.', 'info');
+            }
+          } else {
+            if (intel.transcript?.trim()) {
+              setTranscriptText(intel.transcript);
+              setChapterMode('transcript');
+              toast(`Fetched transcript via ${intel.source}`, 'success');
+            } else {
+              toast(intel.warning || 'No public captions/transcript found for this video.', 'info');
+            }
+          }
+          return;
+        } catch (err) {
+          toast(err instanceof Error ? err.message : 'Auto-fetch failed — trying fallback.', 'info');
+        }
+      }
+
+      if (focus === 'description' && settings.youtubeApiKey.trim()) {
+        const items = await fetchVideosViaApi([vid], settings.youtubeApiKey, settings.autoChunkMinutes);
+        const item = items[0];
+        if (item) {
+          setDefaultDurationMin(Math.max(1, Math.round(item.durationSec / 60)));
+          if (item.chapters.some((c) => !c.isAutoChunk)) {
+            setRawChapters(item.chapters.map((c) => `${formatTimestamp(c.startSec)} ${c.title}`).join('\n'));
+            toast('Fetched description chapters via YouTube API', 'success');
+          } else if (item.description) {
+            setRawChapters(item.description);
+            toast('Fetched full description via YouTube API (no timestamps detected)', 'info');
+          }
+          setChapterMode('description');
+          return;
+        }
+      }
+
+      toast(
+        focus === 'transcript'
+          ? 'On the Web, upload a transcript file, paste it, or configure the local yt-dlp helper in Settings.'
+          : 'On the Web, paste the description manually, add a YouTube API key in Settings, or configure the local yt-dlp helper.',
+        'info'
+      );
+    } finally {
+      setFetchingSource(null);
+    }
   };
 
   const handleParseVideos = async () => {
@@ -530,6 +615,18 @@ export const CourseWizardModal: React.FC = () => {
                   onModeChange={setChapterMode}
                   sensitivity={sensitivity}
                   onSensitivityChange={setSensitivity}
+                  onFetchDescription={() => handleFetchFromWizardUrl('description')}
+                  onFetchTranscript={() => handleFetchFromWizardUrl('transcript')}
+                  fetchingSource={fetchingSource}
+                  fetchDisabled={!pasteInput.trim()}
+                  onTranscriptFileLoaded={({ filename, format, cueCount }) =>
+                    toast(
+                      cueCount > 0
+                        ? `Loaded ${filename} (${format}, ${cueCount} cues)`
+                        : `Loaded ${filename} (${format}) — no timestamps detected`,
+                      cueCount > 0 ? 'success' : 'info'
+                    )
+                  }
                 />
               </div>
 
