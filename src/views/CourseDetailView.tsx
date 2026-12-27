@@ -13,6 +13,7 @@ import {
   Plus,
   Share2,
   Trash2,
+  X,
 } from 'lucide-react';
 import { AddVideoModal } from '../components/AddVideoModal';
 import { ShareExportModal } from '../components/ShareExportModal';
@@ -36,6 +37,7 @@ export const CourseDetailView: React.FC<Props> = ({ courseId }) => {
     updateCourse,
     deleteCourse,
     createModule,
+    updateModule,
     deleteModule,
     reorderVideos,
     deleteVideo,
@@ -55,6 +57,8 @@ export const CourseDetailView: React.FC<Props> = ({ courseId }) => {
 
   const [newModTitle, setNewModTitle] = useState('');
   const [addingMod, setAddingMod] = useState(false);
+  const [editingModId, setEditingModId] = useState<string | null>(null);
+  const [editingModTitle, setEditingModTitle] = useState('');
   const [videoModal, setVideoModal] = useState<{ moduleId: string; editing?: VideoItem } | null>(null);
   const [shareOpen, setShareOpen] = useState(false);
   const [editingMeta, setEditingMeta] = useState(false);
@@ -94,6 +98,16 @@ export const CourseDetailView: React.FC<Props> = ({ courseId }) => {
     await createModule(course.id, newModTitle.trim());
     setNewModTitle('');
     setAddingMod(false);
+  };
+
+  const handleRenameModule = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingModId) return;
+    const trimmed = editingModTitle.trim();
+    if (!trimmed) return;
+    await updateModule(editingModId, { title: trimmed });
+    setEditingModId(null);
+    setEditingModTitle('');
   };
 
   const handleSaveMeta = async (e: React.FormEvent) => {
@@ -277,8 +291,48 @@ export const CourseDetailView: React.FC<Props> = ({ courseId }) => {
           return (
             <section key={mod.id} className="module-card">
               <div className="module-header">
-                <div className="stack-sm" style={{ gap: 2 }}>
-                  <h3>{mod.title}</h3>
+                <div className="stack-sm" style={{ gap: 2, minWidth: 0, flex: 1 }}>
+                  {editingModId === mod.id ? (
+                    <form onSubmit={handleRenameModule} className="flex-row flex-wrap" style={{ gap: 6 }}>
+                      <input
+                        className="input"
+                        value={editingModTitle}
+                        onChange={(e) => setEditingModTitle(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Escape') {
+                            setEditingModId(null);
+                            setEditingModTitle('');
+                          }
+                        }}
+                        aria-label="Module name"
+                        autoFocus
+                        style={{ flex: '1 1 180px', minWidth: 0, padding: '6px 10px', fontSize: 14 }}
+                      />
+                      <button
+                        type="submit"
+                        className="btn btn-primary btn-sm"
+                        title="Save module name"
+                        aria-label="Save module name"
+                        disabled={!editingModTitle.trim()}
+                      >
+                        <Check size={14} /> Save
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-icon"
+                        title="Cancel rename"
+                        aria-label="Cancel rename"
+                        onClick={() => {
+                          setEditingModId(null);
+                          setEditingModTitle('');
+                        }}
+                      >
+                        <X size={14} />
+                      </button>
+                    </form>
+                  ) : (
+                    <h3>{mod.title}</h3>
+                  )}
                   <span className="field-hint tabular">
                     {modVideos.length} {modVideos.length === 1 ? 'video' : 'videos'} • {formatDuration(modVideos.reduce((acc, v) => acc + v.durationSec, 0))}
                   </span>
@@ -290,10 +344,24 @@ export const CourseDetailView: React.FC<Props> = ({ courseId }) => {
                   >
                     <Plus size={14} /> Add video
                   </button>
+                  {editingModId !== mod.id && (
+                    <button
+                      className="btn-icon"
+                      title="Rename module"
+                      aria-label="Rename module"
+                      onClick={() => {
+                        setEditingModId(mod.id);
+                        setEditingModTitle(mod.title);
+                      }}
+                    >
+                      <Edit3 size={14} />
+                    </button>
+                  )}
                   {courseModules.length > 1 && (
                     <button
                       className="btn-icon"
                       title="Delete module"
+                      aria-label="Delete module"
                       onClick={() => {
                         if (window.confirm(`Delete module "${mod.title}" and its videos?`)) {
                           deleteModule(mod.id);
