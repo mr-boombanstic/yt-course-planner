@@ -92,10 +92,23 @@ describe('StudyTube Chrome extension utils', () => {
   it('sanitizes filenames safely', () => {
     expect(extUtils.sanitizeFilename('React 19: Full Course / 2026!')).toBe('react-19-full-course-2026.json');
   });
+
+  it('uses custom moduleTitle in offline Course JSON backup', () => {
+    const raw = extUtils.buildCourseBackupJson(
+      {
+        youtubeId: 'dQw4w9WgXcQ',
+        title: 'Hooks Deep Dive',
+        durationSec: 900,
+      },
+      { courseTitle: 'React Course', moduleTitle: 'Module 2 — Hooks' }
+    );
+    const validated = validateBackup(raw);
+    expect(validated.modules[0].title).toBe('Module 2 — Hooks');
+  });
 });
 
 describe('extensionBridge resolveExtensionClip', () => {
-  it('gracefully uses extension metadata and description chapters when offline/non-Tauri', async () => {
+  it('gracefully uses extension metadata, module target, and description chapters when offline/non-Tauri', async () => {
     const resolved = await resolveExtensionClip(
       {
         youtubeId: 'dQw4w9WgXcQ',
@@ -104,7 +117,10 @@ describe('extensionBridge resolveExtensionClip', () => {
         durationSec: 1200,
         currentTimeSec: 95,
         description: '0:00 Setup\n5:00 Basics\n12:00 Project',
-        targetMode: 'new-course',
+        targetMode: 'existing-course',
+        courseId: 'crs_123',
+        moduleId: 'mod_456',
+        newModuleTitle: '  Module 3 — Project  ',
         newCourseTitle: 'My Course',
       },
       12
@@ -115,6 +131,10 @@ describe('extensionBridge resolveExtensionClip', () => {
     expect(resolved.lastPositionSec).toBe(95);
     expect(resolved.chapterSourceLabel).toBe('description timestamps');
     expect(resolved.chapters).toHaveLength(3);
+    expect(resolved.targetMode).toBe('existing-course');
+    expect(resolved.courseId).toBe('crs_123');
+    expect(resolved.moduleId).toBe('mod_456');
+    expect(resolved.newModuleTitle).toBe('Module 3 — Project');
     expect(resolved.newCourseTitle).toBe('My Course');
   });
 });

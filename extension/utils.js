@@ -237,7 +237,7 @@
         {
           id: moduleId,
           courseId: courseId,
-          title: 'Module 1 — Core Lessons',
+          title: String(opts.moduleTitle || 'Module 1 — Core Lessons').trim() || 'Module 1 — Core Lessons',
           order: 0,
           createdAt: now,
         },

@@ -49,12 +49,20 @@
         <div id="panel-new" class="field">
           <label for="course-title-input">Course name</label>
           <input id="course-title-input" type="text" placeholder="Enter course title" maxlength="120" />
+          <label for="first-module-input" style="margin-top: 4px;">First module name (optional)</label>
+          <input id="first-module-input" type="text" placeholder="Module 1 — Core Lessons" maxlength="120" />
         </div>
 
         <div id="panel-existing" class="field hidden">
           <label for="course-select">Add to course</label>
           <select id="course-select"></select>
-          <span id="existing-hint" class="field-hint hidden">Open StudyTube Desktop to load your existing courses.</span>
+          <label for="module-select" style="margin-top: 4px;">Module</label>
+          <select id="module-select"></select>
+          <div id="new-module-wrap" class="field hidden" style="margin-top: 4px;">
+            <label for="new-module-input">New module name</label>
+            <input id="new-module-input" type="text" placeholder="e.g., Module 2 — Advanced" maxlength="120" />
+          </div>
+          <span id="existing-hint" class="field-hint hidden">Open StudyTube Desktop to load your existing courses and modules.</span>
         </div>
 
         <label id="start-time-row" class="check-row hidden">

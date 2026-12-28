@@ -19,7 +19,11 @@
   const panelNew = document.getElementById('panel-new');
   const panelExisting = document.getElementById('panel-existing');
   const courseTitleInput = document.getElementById('course-title-input');
+  const firstModuleInput = document.getElementById('first-module-input');
   const courseSelect = document.getElementById('course-select');
+  const moduleSelect = document.getElementById('module-select');
+  const newModuleWrap = document.getElementById('new-module-wrap');
+  const newModuleInput = document.getElementById('new-module-input');
   const existingHint = document.getElementById('existing-hint');
 
   const startTimeRow = document.getElementById('start-time-row');
@@ -32,6 +36,8 @@
 
   const optInPageBtn = document.getElementById('opt-inpage-btn');
   const optChunkMin = document.getElementById('opt-chunk-min');
+
+  const CREATE_NEW_MODULE_VALUE = '__new_module__';
 
   let currentVideo = null;
   let targetMode = 'new-course';
@@ -55,6 +61,44 @@
     panelExisting.classList.toggle('hidden', isNew);
   }
 
+  function updateNewModuleVisibility() {
+    const show = moduleSelect.value === CREATE_NEW_MODULE_VALUE;
+    newModuleWrap.classList.toggle('hidden', !show);
+  }
+
+  function renderModulesDropdown() {
+    moduleSelect.innerHTML = '';
+    const selectedCourse = desktopCourses.find((c) => c.id === courseSelect.value);
+    if (!desktopOnline || !selectedCourse) {
+      const opt = document.createElement('option');
+      opt.value = '';
+      opt.textContent = desktopOnline ? 'Select a course first' : 'Desktop app offline';
+      moduleSelect.appendChild(opt);
+      moduleSelect.disabled = true;
+      updateNewModuleVisibility();
+      return;
+    }
+
+    moduleSelect.disabled = false;
+    const mods = Array.isArray(selectedCourse.modules) ? selectedCourse.modules : [];
+    for (const m of mods) {
+      const opt = document.createElement('option');
+      opt.value = m.id;
+      opt.textContent = `${m.title} (${m.videoCount || 0})`;
+      moduleSelect.appendChild(opt);
+    }
+
+    const createOpt = document.createElement('option');
+    createOpt.value = CREATE_NEW_MODULE_VALUE;
+    createOpt.textContent = '+ Create new module...';
+    moduleSelect.appendChild(createOpt);
+
+    if (mods.length === 0) {
+      moduleSelect.value = CREATE_NEW_MODULE_VALUE;
+    }
+    updateNewModuleVisibility();
+  }
+
   function renderCoursesDropdown() {
     courseSelect.innerHTML = '';
     if (!desktopOnline || desktopCourses.length === 0) {
@@ -64,6 +108,7 @@
       courseSelect.appendChild(opt);
       courseSelect.disabled = true;
       existingHint.classList.toggle('hidden', desktopOnline);
+      renderModulesDropdown();
       return;
     }
 
@@ -75,6 +120,7 @@
       opt.textContent = `${c.title} (${c.videoCount || 0})`;
       courseSelect.appendChild(opt);
     }
+    renderModulesDropdown();
   }
 
   function checkDesktopConnection() {
@@ -174,12 +220,28 @@
 
   tabNew.addEventListener('click', () => setTargetMode('new-course'));
   tabExisting.addEventListener('click', () => setTargetMode('existing-course'));
+  courseSelect.addEventListener('change', renderModulesDropdown);
+  moduleSelect.addEventListener('change', updateNewModuleVisibility);
   refreshBtn.addEventListener('click', checkDesktopConnection);
 
   sendDesktopBtn.addEventListener('click', () => {
     if (!currentVideo) return;
     if (targetMode === 'existing-course' && !courseSelect.value) {
       setFeedback('Pick an existing course, or switch to "New course".', 'warn');
+      return;
+    }
+
+    const creatingNewModule =
+      targetMode === 'existing-course' && moduleSelect.value === CREATE_NEW_MODULE_VALUE;
+    const newModTitle = creatingNewModule
+      ? newModuleInput.value.trim()
+      : targetMode === 'new-course'
+        ? firstModuleInput.value.trim()
+        : '';
+
+    if (creatingNewModule && !newModTitle) {
+      setFeedback('Enter a name for the new module, or pick an existing module.', 'warn');
+      newModuleInput.focus();
       return;
     }
 
@@ -198,6 +260,11 @@
       description: currentVideo.description || '',
       targetMode,
       courseId: targetMode === 'existing-course' ? courseSelect.value : undefined,
+      moduleId:
+        targetMode === 'existing-course' && !creatingNewModule && moduleSelect.value
+          ? moduleSelect.value
+          : undefined,
+      newModuleTitle: newModTitle || undefined,
       newCourseTitle: targetMode === 'new-course' ? courseTitleInput.value.trim() || currentVideo.title : undefined,
     };
 
@@ -228,9 +295,14 @@
       targetMode === 'new-course'
         ? courseTitleInput.value.trim() || currentVideo.title
         : currentVideo.title;
+    const moduleTitle =
+      targetMode === 'new-course'
+        ? firstModuleInput.value.trim() || 'Module 1 — Core Lessons'
+        : newModuleInput.value.trim() || 'Module 1 — Core Lessons';
 
     const backup = Utils.buildCourseBackupJson(currentVideo, {
       courseTitle,
+      moduleTitle,
       useCurrentTime: useCurrentTime.checked,
       chunkMinutes,
     });

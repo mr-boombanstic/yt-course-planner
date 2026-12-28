@@ -400,11 +400,22 @@ async fn fetch_youtube_intel(video_id: String) -> Result<FetchedYouTubeIntel, St
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct BridgeModuleSummary {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub video_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct BridgeCourseSummary {
     pub id: String,
     pub title: String,
     #[serde(default)]
     pub video_count: usize,
+    #[serde(default)]
+    pub modules: Vec<BridgeModuleSummary>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -429,6 +440,10 @@ pub struct ExtensionClip {
     pub target_mode: Option<String>,
     #[serde(default)]
     pub course_id: Option<String>,
+    #[serde(default)]
+    pub module_id: Option<String>,
+    #[serde(default)]
+    pub new_module_title: Option<String>,
     #[serde(default)]
     pub new_course_title: Option<String>,
 }

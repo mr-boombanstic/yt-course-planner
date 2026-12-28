@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
-import { ArrowLeft, ArrowRight, Check, Loader2, Sparkles, Trash2, X } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Check, Loader2, Plus, Scissors, Sparkles, Trash2, X } from 'lucide-react';
 import { ChapterMode, ChapterSourceEditor } from './ChapterSourceEditor';
 import { getChapterSourceBadge } from '../lib/chapters';
+import { DraftModule, groupDraftsByModule, splitDraftsIntoModules } from '../lib/courseDrafts';
 import { formatDuration, formatTimestamp, parseTimestampToSec } from '../lib/format';
 import { segmentTranscriptToTopics } from '../lib/transcript';
 import {
@@ -32,7 +33,11 @@ interface DraftVideo {
   startSec: number;
   chapters: Chapter[];
   rawChapterText: string;
+  selected: boolean;
+  moduleKey: string;
 }
+
+const DEFAULT_MOD_KEY = 'mod-1';
 
 export const CourseWizardModal: React.FC = () => {
   const { courseWizardOpen, setCourseWizardOpen, createCourse, navigate, settings, toast } = useApp();
@@ -45,6 +50,13 @@ export const CourseWizardModal: React.FC = () => {
   const [accentColor, setAccentColor] = useState(COURSE_ACCENTS[0]);
   const [targetDeadline, setTargetDeadline] = useState('');
   const [moduleTitle, setModuleTitle] = useState('Module 1 — Core Lessons');
+  const [draftModules, setDraftModules] = useState<DraftModule[]>([
+    { key: DEFAULT_MOD_KEY, title: 'Module 1 — Core Lessons' },
+  ]);
+  const [newDraftModTitle, setNewDraftModTitle] = useState('');
+  const [splitSize, setSplitSize] = useState(10);
+  const [draftFilter, setDraftFilter] = useState('');
+  const [bulkModuleKey, setBulkModuleKey] = useState(DEFAULT_MOD_KEY);
 
   const [pasteInput, setPasteInput] = useState('');
   const [rawChapters, setRawChapters] = useState('');
@@ -67,6 +79,11 @@ export const CourseWizardModal: React.FC = () => {
     setPriority('medium');
     setTargetDeadline('');
     setModuleTitle('Module 1 — Core Lessons');
+    setDraftModules([{ key: DEFAULT_MOD_KEY, title: 'Module 1 — Core Lessons' }]);
+    setNewDraftModTitle('');
+    setSplitSize(10);
+    setDraftFilter('');
+    setBulkModuleKey(DEFAULT_MOD_KEY);
     setPasteInput('');
     setRawChapters('');
     setTranscriptText('');
@@ -194,6 +211,8 @@ export const CourseWizardModal: React.FC = () => {
                 startSec: 0,
                 chapters: meta.chapters,
                 rawChapterText: '',
+                selected: true,
+                moduleKey: draftModules[0]?.key || DEFAULT_MOD_KEY,
               });
             });
           }
@@ -343,6 +362,8 @@ export const CourseWizardModal: React.FC = () => {
             startSec: link.startSec,
             chapters,
             rawChapterText: usedDescriptionText || (intelChapters.length > 0 ? intelRawText : ''),
+            selected: true,
+            moduleKey: draftModules[0]?.key || DEFAULT_MOD_KEY,
           });
         }
       }
@@ -391,12 +412,60 @@ export const CourseWizardModal: React.FC = () => {
     );
   };
 
+  const handleAddDraftModule = () => {
+    const trimmed = newDraftModTitle.trim() || `Module ${draftModules.length + 1}`;
+    const nextKey = `mod-${Date.now()}-${draftModules.length + 1}`;
+    setDraftModules((prev) => [...prev, { key: nextKey, title: trimmed }]);
+    setBulkModuleKey(nextKey);
+    setNewDraftModTitle('');
+  };
+
+  const handleRenameDraftModule = (key: string, nextTitle: string) => {
+    setDraftModules((prev) => prev.map((m) => (m.key === key ? { ...m, title: nextTitle } : m)));
+    if (draftModules[0]?.key === key) {
+      setModuleTitle(nextTitle);
+    }
+  };
+
+  const handleDeleteDraftModule = (key: string) => {
+    if (draftModules.length <= 1) return;
+    const remaining = draftModules.filter((m) => m.key !== key);
+    const fallbackKey = remaining[0].key;
+    setDraftModules(remaining);
+    setDrafts((prev) => prev.map((d) => (d.moduleKey === key ? { ...d, moduleKey: fallbackKey } : d)));
+    if (bulkModuleKey === key) setBulkModuleKey(fallbackKey);
+  };
+
+  const handleAutoSplitModules = () => {
+    const size = Math.max(1, Math.floor(splitSize) || 10);
+    const result = splitDraftsIntoModules(drafts, size, (idx) => `mod-split-${Date.now()}-${idx + 1}`);
+    setDraftModules(result.modules);
+    setDrafts(result.drafts);
+    setBulkModuleKey(result.modules[0]?.key || DEFAULT_MOD_KEY);
+    toast(`Split ${drafts.filter((d) => d.selected).length} video(s) into ${result.modules.length} module(s)`, 'success');
+  };
+
   const handleFinish = async () => {
     if (!title.trim()) {
       setStep(1);
       toast('Please enter a course title.', 'error');
       return;
     }
+    const groupedModules = groupDraftsByModule(drafts, draftModules).map((m) => ({
+      title: m.title,
+      videos: m.videos.map((d) => ({
+        youtubeId: d.youtubeId,
+        url: d.url,
+        title: d.title,
+        channelTitle: d.channelTitle,
+        thumbnailUrl: d.thumbnailUrl,
+        durationSec: d.durationSec,
+        priority,
+        chapters: d.chapters,
+        lastPositionSec: d.startSec,
+      })),
+    }));
+
     setCreating(true);
     try {
       const course = await createCourse({
@@ -409,18 +478,7 @@ export const CourseWizardModal: React.FC = () => {
         priority,
         accentColor,
         targetDeadline: targetDeadline || undefined,
-        initialModuleTitle: moduleTitle,
-        initialVideos: drafts.map((d) => ({
-          youtubeId: d.youtubeId,
-          url: d.url,
-          title: d.title,
-          channelTitle: d.channelTitle,
-          thumbnailUrl: d.thumbnailUrl,
-          durationSec: d.durationSec,
-          priority,
-          chapters: d.chapters,
-          lastPositionSec: d.startSec,
-        })),
+        initialModules: groupedModules,
       });
       resetAndClose();
       navigate({ name: 'course-detail', courseId: course.id });
@@ -494,7 +552,13 @@ export const CourseWizardModal: React.FC = () => {
                     id="wiz-module-title"
                     className="input"
                     value={moduleTitle}
-                    onChange={(e) => setModuleTitle(e.target.value)}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setModuleTitle(val);
+                      setDraftModules((prev) =>
+                        prev.map((m, idx) => (idx === 0 ? { ...m, title: val } : m))
+                      );
+                    }}
                   />
                 </div>
                 <div className="field">
@@ -654,64 +718,269 @@ export const CourseWizardModal: React.FC = () => {
             </div>
           )}
 
-          {step === 3 && (
-            <div className="stack-md">
-              {drafts.length === 0 ? (
-                <div className="empty-inline">
-                  <p>No videos queued yet. You can create an empty course now and add videos anytime, or go back to paste links.</p>
-                  <button className="btn btn-secondary btn-sm" onClick={() => setStep(2)}>
-                    Back to add videos
-                  </button>
-                </div>
-              ) : (
-                drafts.map((d) => (
-                  <div key={d.key} className="surface surface-tight stack-sm">
-                    <div className="flex-between">
-                      <span className="chip chip-accent mono">{d.youtubeId}</span>
-                      <button
-                        className="btn-icon"
-                        onClick={() => setDrafts((prev) => prev.filter((x) => x.key !== d.key))}
-                        aria-label="Remove video"
-                      >
-                        <Trash2 size={15} />
-                      </button>
-                    </div>
-                    <div className="field-row">
-                      <div className="field">
-                        <label className="field-label">Video title</label>
+          {step === 3 && (() => {
+            const q = draftFilter.trim().toLowerCase();
+            const filteredDrafts = q
+              ? drafts.filter((d) => d.title.toLowerCase().includes(q) || d.youtubeId.toLowerCase().includes(q))
+              : drafts;
+            const selectedCount = drafts.filter((d) => d.selected).length;
+            const unselectedCount = drafts.length - selectedCount;
+
+            return (
+              <div className="stack-md">
+                {drafts.length === 0 ? (
+                  <div className="empty-inline">
+                    <p>No videos queued yet. You can create an empty course now and add videos anytime, or go back to paste links.</p>
+                    <button className="btn btn-secondary btn-sm" onClick={() => setStep(2)}>
+                      Back to add videos
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    {/* Modules & Auto-Split Organizer */}
+                    <div className="surface surface-tight stack-sm">
+                      <div className="flex-between flex-wrap" style={{ gap: 8 }}>
+                        <span className="field-label" style={{ margin: 0 }}>
+                          Modules ({draftModules.length}) • {selectedCount}/{drafts.length} videos selected
+                        </span>
+                        <div className="flex-row flex-wrap" style={{ gap: 6 }}>
+                          <span className="field-hint">Auto-split every</span>
+                          <input
+                            type="number"
+                            min={1}
+                            max={200}
+                            className="input tabular"
+                            aria-label="Videos per module"
+                            value={splitSize}
+                            onChange={(e) => setSplitSize(Math.max(1, Number(e.target.value) || 10))}
+                            style={{ width: 62, padding: '4px 8px', fontSize: 12.5 }}
+                          />
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            onClick={handleAutoSplitModules}
+                            disabled={selectedCount === 0}
+                          >
+                            <Scissors size={13} /> Split
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="stack-sm" style={{ gap: 6 }}>
+                        {draftModules.map((m) => {
+                          const count = drafts.filter((d) => d.selected && d.moduleKey === m.key).length;
+                          return (
+                            <div key={m.key} className="flex-row" style={{ gap: 6 }}>
+                              <input
+                                className="input"
+                                value={m.title}
+                                aria-label="Module name"
+                                onChange={(e) => handleRenameDraftModule(m.key, e.target.value)}
+                                style={{ flex: 1, minWidth: 0, padding: '6px 10px', fontSize: 13 }}
+                              />
+                              <span className="chip tabular" style={{ flexShrink: 0 }}>{count} vid</span>
+                              {draftModules.length > 1 && (
+                                <button
+                                  type="button"
+                                  className="btn-icon"
+                                  title="Delete module (moves its videos to Module 1)"
+                                  aria-label={`Delete ${m.title}`}
+                                  onClick={() => handleDeleteDraftModule(m.key)}
+                                >
+                                  <Trash2 size={14} />
+                                </button>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      <div className="flex-row flex-wrap" style={{ gap: 6 }}>
                         <input
                           className="input"
-                          value={d.title}
-                          onChange={(e) => updateDraft(d.key, { title: e.target.value })}
+                          placeholder="New module name (e.g., Module 2 — Hooks)"
+                          value={newDraftModTitle}
+                          onChange={(e) => setNewDraftModTitle(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              handleAddDraftModule();
+                            }
+                          }}
+                          style={{ flex: '1 1 180px', minWidth: 0, padding: '6px 10px', fontSize: 13 }}
                         />
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          onClick={handleAddDraftModule}
+                        >
+                          <Plus size={14} /> Add module
+                        </button>
                       </div>
-                      <div className="field">
-                        <label className="field-label">Duration (e.g. 45 or 1:12:00)</label>
+                    </div>
+
+                    {/* Filter, Bulk Select/Remove, and Bulk Module Assign */}
+                    <div className="surface surface-tight stack-sm">
+                      <div className="flex-row flex-wrap" style={{ gap: 8 }}>
                         <input
-                          className="input mono"
-                          defaultValue={formatDuration(d.durationSec).includes('h') ? `${Math.round(d.durationSec / 60)}` : `${Math.round(d.durationSec / 60)}`}
-                          onBlur={(e) => updateDraftDuration(d.key, e.target.value)}
+                          className="input"
+                          placeholder="Filter videos by title..."
+                          value={draftFilter}
+                          onChange={(e) => setDraftFilter(e.target.value)}
+                          style={{ flex: '1 1 180px', minWidth: 0, padding: '6px 10px', fontSize: 13 }}
                         />
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          onClick={() => {
+                            const visibleKeys = new Set(filteredDrafts.map((d) => d.key));
+                            setDrafts((prev) =>
+                              prev.map((d) => (visibleKeys.has(d.key) ? { ...d, selected: true } : d))
+                            );
+                          }}
+                        >
+                          Select {q ? 'filtered' : 'all'}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          onClick={() => {
+                            const visibleKeys = new Set(filteredDrafts.map((d) => d.key));
+                            setDrafts((prev) =>
+                              prev.map((d) => (visibleKeys.has(d.key) ? { ...d, selected: false } : d))
+                            );
+                          }}
+                        >
+                          Uncheck {q ? 'filtered' : 'all'}
+                        </button>
+                        {unselectedCount > 0 && (
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            onClick={() => setDrafts((prev) => prev.filter((d) => d.selected))}
+                          >
+                            <Trash2 size={13} /> Remove unchecked ({unselectedCount})
+                          </button>
+                        )}
                       </div>
+
+                      {draftModules.length > 1 && selectedCount > 0 && (
+                        <div className="flex-row flex-wrap" style={{ gap: 6 }}>
+                          <span className="field-hint">Move checked videos to:</span>
+                          <select
+                            className="select"
+                            aria-label="Target module for checked videos"
+                            value={bulkModuleKey}
+                            onChange={(e) => setBulkModuleKey(e.target.value)}
+                            style={{ width: 'auto', maxWidth: 200, padding: '5px 26px 5px 8px', fontSize: 12.5 }}
+                          >
+                            {draftModules.map((m) => (
+                              <option key={m.key} value={m.key}>
+                                {m.title}
+                              </option>
+                            ))}
+                          </select>
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            onClick={() => {
+                              setDrafts((prev) =>
+                                prev.map((d) =>
+                                  d.selected ? { ...d, moduleKey: bulkModuleKey } : d
+                                )
+                              );
+                              const target = draftModules.find((m) => m.key === bulkModuleKey);
+                              toast(`Assigned ${selectedCount} checked video(s) to "${target?.title ?? 'module'}"`, 'success');
+                            }}
+                          >
+                            Apply
+                          </button>
+                        </div>
+                      )}
                     </div>
-                    <div className="flex-row flex-wrap">
-                      {d.chapters[0] && (() => {
-                        const b = getChapterSourceBadge(d.chapters[0]);
-                        return <span className={b.className}>{b.label}</span>;
-                      })()}
-                      <span className="chip chip-teal">
-                        {d.chapters.length} {d.chapters.some((c) => !c.isAutoChunk) ? 'topic(s)' : 'auto-chunks'}
-                      </span>
-                      <span className="field-hint">
-                        Total: {formatDuration(d.durationSec)}
-                        {d.startSec > 0 ? ` • Resume at ${Math.floor(d.startSec / 60)}m` : ''}
-                      </span>
-                    </div>
-                  </div>
-                ))
-              )}
-            </div>
-          )}
+
+                    {filteredDrafts.map((d) => (
+                      <div
+                        key={d.key}
+                        className="surface surface-tight stack-sm"
+                        style={{ opacity: d.selected ? 1 : 0.55 }}
+                      >
+                        <div className="flex-between flex-wrap" style={{ gap: 8 }}>
+                          <label className="flex-row" style={{ gap: 8, cursor: 'pointer' }}>
+                            <input
+                              type="checkbox"
+                              checked={d.selected}
+                              onChange={(e) => updateDraft(d.key, { selected: e.target.checked })}
+                              style={{ accentColor: 'var(--accent)', width: 16, height: 16 }}
+                            />
+                            <span className="chip chip-accent mono">{d.youtubeId}</span>
+                            {!d.selected && <span className="chip">Skipped</span>}
+                          </label>
+                          <div className="flex-row" style={{ gap: 6 }}>
+                            {draftModules.length > 1 && (
+                              <select
+                                className="select"
+                                aria-label={`Module for ${d.title}`}
+                                value={d.moduleKey}
+                                onChange={(e) => updateDraft(d.key, { moduleKey: e.target.value })}
+                                style={{ width: 'auto', maxWidth: 160, padding: '4px 24px 4px 8px', fontSize: 12 }}
+                              >
+                                {draftModules.map((m) => (
+                                  <option key={m.key} value={m.key}>
+                                    {m.title}
+                                  </option>
+                                ))}
+                              </select>
+                            )}
+                            <button
+                              type="button"
+                              className="btn-icon"
+                              onClick={() => setDrafts((prev) => prev.filter((x) => x.key !== d.key))}
+                              aria-label="Remove video"
+                              title="Remove video"
+                            >
+                              <Trash2 size={15} />
+                            </button>
+                          </div>
+                        </div>
+                        <div className="field-row">
+                          <div className="field">
+                            <label className="field-label">Video title</label>
+                            <input
+                              className="input"
+                              value={d.title}
+                              onChange={(e) => updateDraft(d.key, { title: e.target.value })}
+                            />
+                          </div>
+                          <div className="field">
+                            <label className="field-label">Duration (e.g. 45 or 1:12:00)</label>
+                            <input
+                              className="input mono"
+                              defaultValue={`${Math.round(d.durationSec / 60)}`}
+                              onBlur={(e) => updateDraftDuration(d.key, e.target.value)}
+                            />
+                          </div>
+                        </div>
+                        <div className="flex-row flex-wrap">
+                          {d.chapters[0] && (() => {
+                            const b = getChapterSourceBadge(d.chapters[0]);
+                            return <span className={b.className}>{b.label}</span>;
+                          })()}
+                          <span className="chip chip-teal">
+                            {d.chapters.length} {d.chapters.some((c) => !c.isAutoChunk) ? 'topic(s)' : 'auto-chunks'}
+                          </span>
+                          <span className="field-hint">
+                            Total: {formatDuration(d.durationSec)}
+                            {d.startSec > 0 ? ` • Resume at ${Math.floor(d.startSec / 60)}m` : ''}
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </>
+                )}
+              </div>
+            );
+          })()}
         </div>
 
         <div className="modal-footer">
@@ -746,17 +1015,24 @@ export const CourseWizardModal: React.FC = () => {
                 Review ({drafts.length}) <ArrowRight size={15} />
               </button>
             )}
-            {step === 3 && (
-              <button
-                id="wiz-create-btn"
-                className="btn btn-primary"
-                onClick={handleFinish}
-                disabled={creating}
-              >
-                <Check size={16} />
-                {creating ? 'Creating...' : 'Create Course'}
-              </button>
-            )}
+            {step === 3 && (() => {
+              const includedCount = drafts.filter((d) => d.selected).length;
+              return (
+                <button
+                  id="wiz-create-btn"
+                  className="btn btn-primary"
+                  onClick={handleFinish}
+                  disabled={creating}
+                >
+                  <Check size={16} />
+                  {creating
+                    ? 'Creating...'
+                    : includedCount > 0
+                      ? `Create Course (${includedCount})`
+                      : 'Create Empty Course'}
+                </button>
+              );
+            })()}
           </div>
         </div>
       </div>

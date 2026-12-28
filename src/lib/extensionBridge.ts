@@ -11,10 +11,17 @@ import {
   parseChaptersFromDescription,
 } from './youtube';
 
+export interface BridgeModuleSummary {
+  id: string;
+  title: string;
+  videoCount: number;
+}
+
 export interface BridgeCourseSummary {
   id: string;
   title: string;
   videoCount: number;
+  modules: BridgeModuleSummary[];
 }
 
 export interface IncomingExtensionClip {
@@ -28,6 +35,8 @@ export interface IncomingExtensionClip {
   description?: string;
   targetMode?: 'new-course' | 'existing-course' | string;
   courseId?: string;
+  moduleId?: string;
+  newModuleTitle?: string;
   newCourseTitle?: string;
 }
 
@@ -43,6 +52,8 @@ export interface ResolvedExtensionVideo {
   chapterSourceLabel: string;
   targetMode: 'new-course' | 'existing-course';
   courseId?: string;
+  moduleId?: string;
+  newModuleTitle?: string;
   newCourseTitle: string;
 }
 
@@ -179,6 +190,8 @@ export async function resolveExtensionClip(
     chapterSourceLabel,
     targetMode,
     courseId: targetMode === 'existing-course' ? clip.courseId : undefined,
+    moduleId: targetMode === 'existing-course' ? clip.moduleId?.trim() || undefined : undefined,
+    newModuleTitle: clip.newModuleTitle?.trim() || undefined,
     newCourseTitle: (clip.newCourseTitle || title).trim() || title,
   };
 }

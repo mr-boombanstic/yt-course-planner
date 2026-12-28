@@ -33,6 +33,19 @@ export interface ToastMessage {
   kind: 'info' | 'success' | 'error';
 }
 
+export interface CreateCourseVideoInput {
+  youtubeId: string;
+  url: string;
+  title: string;
+  channelTitle?: string;
+  thumbnailUrl?: string;
+  durationSec: number;
+  priority?: Priority;
+  chapters?: Chapter[];
+  lastPositionSec?: number;
+  resources?: ResourceLink[];
+}
+
 export interface CreateCoursePayload {
   title: string;
   description?: string;
@@ -42,17 +55,10 @@ export interface CreateCoursePayload {
   targetDeadline?: string;
   defaultPlaybackRate?: number;
   initialModuleTitle?: string;
-  initialVideos?: Array<{
-    youtubeId: string;
-    url: string;
+  initialVideos?: CreateCourseVideoInput[];
+  initialModules?: Array<{
     title: string;
-    channelTitle?: string;
-    thumbnailUrl?: string;
-    durationSec: number;
-    priority?: Priority;
-    chapters?: Chapter[];
-    lastPositionSec?: number;
-    resources?: ResourceLink[];
+    videos: CreateCourseVideoInput[];
   }>;
 }
 
@@ -232,36 +238,55 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       await db.courses.put(course);
       setCourses((prev) => [...prev, course]);
 
-      const mod: ModuleItem = {
-        id: uid('mod'),
-        courseId: course.id,
-        title: payload.initialModuleTitle?.trim() || 'Module 1 — Core Lessons',
-        order: 0,
-        createdAt: now,
-      };
-      await db.modules.put(mod);
-      setModules((prev) => [...prev, mod]);
+      const moduleSpecs =
+        payload.initialModules && payload.initialModules.length > 0
+          ? payload.initialModules
+          : [
+              {
+                title: payload.initialModuleTitle?.trim() || 'Module 1 — Core Lessons',
+                videos: payload.initialVideos ?? [],
+              },
+            ];
 
-      const newVideos: VideoItem[] = (payload.initialVideos ?? []).map((v, idx) => ({
-        id: uid('vid'),
-        courseId: course.id,
-        moduleId: mod.id,
-        youtubeId: v.youtubeId,
-        url: v.url,
-        title: v.title.trim() || `Lesson ${idx + 1}`,
-        channelTitle: v.channelTitle,
-        thumbnailUrl: v.thumbnailUrl,
-        durationSec: Math.max(60, Math.floor(v.durationSec)),
-        order: idx,
-        priority: v.priority ?? course.priority,
-        tags: [],
-        chapters: v.chapters ?? [],
-        resources: v.resources ?? [],
-        lastPositionSec: v.lastPositionSec ?? 0,
-        watchedSec: v.lastPositionSec ?? 0,
-        completed: false,
-        createdAt: now,
-      }));
+      const newModules: ModuleItem[] = [];
+      const newVideos: VideoItem[] = [];
+
+      moduleSpecs.forEach((spec, modIdx) => {
+        const mod: ModuleItem = {
+          id: uid('mod'),
+          courseId: course.id,
+          title: spec.title.trim() || `Module ${modIdx + 1}`,
+          order: modIdx,
+          createdAt: now,
+        };
+        newModules.push(mod);
+
+        spec.videos.forEach((v, idx) => {
+          newVideos.push({
+            id: uid('vid'),
+            courseId: course.id,
+            moduleId: mod.id,
+            youtubeId: v.youtubeId,
+            url: v.url,
+            title: v.title.trim() || `Lesson ${idx + 1}`,
+            channelTitle: v.channelTitle,
+            thumbnailUrl: v.thumbnailUrl,
+            durationSec: Math.max(60, Math.floor(v.durationSec)),
+            order: idx,
+            priority: v.priority ?? course.priority,
+            tags: [],
+            chapters: v.chapters ?? [],
+            resources: v.resources ?? [],
+            lastPositionSec: v.lastPositionSec ?? 0,
+            watchedSec: v.lastPositionSec ?? 0,
+            completed: false,
+            createdAt: now,
+          });
+        });
+      });
+
+      await db.modules.bulkPut(newModules);
+      setModules((prev) => [...prev, ...newModules]);
 
       if (newVideos.length > 0) {
         await db.videos.bulkPut(newVideos);
@@ -652,16 +677,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     toast,
   };
 
-  // Desktop-only: keep local extension bridge course dropdown up to date (no-op on Android & Web).
+  // Desktop-only: keep local extension bridge course & module dropdowns up to date (no-op on Android & Web).
   useEffect(() => {
     if (!ready || !isTauriRuntime()) return;
-    const summaries = courses.map((c) => ({
-      id: c.id,
-      title: c.title,
-      videoCount: videos.filter((v) => v.courseId === c.id).length,
-    }));
+    const summaries = courses.map((c) => {
+      const courseMods = modules
+        .filter((m) => m.courseId === c.id)
+        .sort((a, b) => a.order - b.order)
+        .map((m) => ({
+          id: m.id,
+          title: m.title,
+          videoCount: videos.filter((v) => v.moduleId === m.id).length,
+        }));
+      return {
+        id: c.id,
+        title: c.title,
+        videoCount: videos.filter((v) => v.courseId === c.id).length,
+        modules: courseMods,
+      };
+    });
     void syncCoursesToExtensionBridge(summaries);
-  }, [ready, courses, videos]);
+  }, [ready, courses, modules, videos]);
 
   // Desktop-only: receive videos sent from the StudyTube Chrome extension and auto-fetch description/transcript.
   useEffect(() => {
@@ -690,12 +726,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               : undefined;
 
           if (existingCourse) {
-            let targetMod = fresh.modules
+            const courseMods = fresh.modules
               .filter((m) => m.courseId === existingCourse.id)
-              .sort((a, b) => a.order - b.order)[0];
-            if (!targetMod) {
-              targetMod = await fresh.createModule(existingCourse.id, 'Module 1 — Core Lessons');
+              .sort((a, b) => a.order - b.order);
+
+            let targetMod: ModuleItem | undefined;
+            if (resolved.newModuleTitle) {
+              targetMod = await fresh.createModule(existingCourse.id, resolved.newModuleTitle);
+            } else if (resolved.moduleId) {
+              targetMod = courseMods.find((m) => m.id === resolved.moduleId);
             }
+            if (!targetMod) {
+              targetMod = courseMods[0] ?? (await fresh.createModule(existingCourse.id, 'Module 1 — Core Lessons'));
+            }
+
             await fresh.addVideo({
               courseId: existingCourse.id,
               moduleId: targetMod.id,
@@ -712,7 +756,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               lastPositionSec: resolved.lastPositionSec,
             });
             fresh.toast(
-              `Added "${resolved.title}" using ${resolved.chapterSourceLabel} (${resolved.chapters.length} parts)`,
+              `Added to "${targetMod.title}" (${resolved.chapters.length} ${resolved.chapterSourceLabel})`,
               'success'
             );
           } else {
@@ -721,6 +765,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               description: resolved.channelTitle ? `Saved from YouTube · ${resolved.channelTitle}` : 'Saved from Chrome extension',
               tags: ['youtube'],
               priority: 'medium',
+              initialModuleTitle: resolved.newModuleTitle,
               initialVideos: [
                 {
                   youtubeId: resolved.youtubeId,

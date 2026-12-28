@@ -1,7 +1,7 @@
 {
   "name": "studytube",
   "private": true,
-  "version": "1.0.6",
+  "version": "1.0.7",
   "type": "module",
   "description": "Cross-platform YouTube course planner with smart time-budget sessions, anti-boredom chunking, and exact timestamp resume.",
   "scripts": {
